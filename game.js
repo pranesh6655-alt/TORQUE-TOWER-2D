@@ -438,6 +438,9 @@
     stateElapsed: 0,
     currentLevel: 0,
     score: 0,
+    levelScores: { 1: 0, 2: 0 },
+    levelTime: 0,
+    lastScoreBreakdown: null,
     world: createEmptyWorld(),
 
     // Force application & resource cap state
@@ -845,6 +848,10 @@
     state.deltaTime = dt;
     state.elapsed += dt;
     state.stateElapsed += dt;
+
+    if (state.gameState === GAME_STATE.PLAYING) {
+      state.levelTime += dt;
+    }
 
     if (state.forceCooldownTimer > 0) {
       state.forceCooldownTimer = Math.max(0, state.forceCooldownTimer - dt);
@@ -1616,7 +1623,39 @@
     }
 
     if (totalGoals > 0 && confirmedGoals === totalGoals) {
-      state.score += 100 + state.forcesRemaining * 50;
+      const parTime = state.currentLevel === 2 ? 45 : 30;
+      const basePoints = 100;
+      const forceBonus = state.forcesRemaining * 50;
+      const speedBonus = Math.round(clamp(1 - state.levelTime / parTime, 0, 1) * 100);
+
+      // Alignment accuracy bonus based on average closeness to targetAngle
+      let accuracyBonus = 0;
+      const angleGoals = state.world.platforms.filter(
+        (p) => p.targetAngle !== null && p.targetAngle !== undefined
+      );
+      if (angleGoals.length > 0) {
+        let totalAccuracy = 0;
+        for (const p of angleGoals) {
+          const err = Math.abs(p.angle - p.targetAngle);
+          totalAccuracy += clamp(1 - err / Math.max(0.001, p.angleTolerance), 0, 1);
+        }
+        accuracyBonus = Math.round((totalAccuracy / angleGoals.length) * 100);
+      }
+
+      const levelTotal = basePoints + forceBonus + speedBonus + accuracyBonus;
+      state.levelScores[state.currentLevel] = Math.max(
+        state.levelScores[state.currentLevel] || 0,
+        levelTotal
+      );
+      state.score = (state.levelScores[1] || 0) + (state.levelScores[2] || 0);
+      state.lastScoreBreakdown = {
+        basePoints,
+        forceBonus,
+        speedBonus,
+        accuracyBonus,
+        levelTotal,
+        time: state.levelTime,
+      };
       setGameState(GAME_STATE.LEVEL_COMPLETE);
     }
   }
@@ -2293,6 +2332,7 @@
     state.currentLevel = 1;
     state.maxForces = 8;
     state.forcesRemaining = 8;
+    state.levelTime = 0;
     state.forceCooldownTimer = 0;
     state.outOfForcesTimer = 0;
     state.forcePreview = null;
@@ -2360,6 +2400,7 @@
     state.currentLevel = 2;
     state.maxForces = 5;
     state.forcesRemaining = 5;
+    state.levelTime = 0;
     state.forceCooldownTimer = 0;
     state.outOfForcesTimer = 0;
     state.forcePreview = null;
@@ -2633,14 +2674,32 @@
       ctx.fillText(`LEVEL ${state.currentLevel} COMPLETE!`, cx, cy - 14);
 
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText(
-        state.currentLevel === 1
-          ? `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click for Level 2`
-          : `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`,
-        cx,
-        cy + 20
-      );
+      ctx.font = '500 13px system-ui, -apple-system, "Segoe UI", sans-serif';
+      const bd = state.lastScoreBreakdown;
+      if (bd) {
+        ctx.fillText(
+          `+${bd.levelTotal} pts  (F:${bd.forceBonus}  A:${bd.accuracyBonus}  S:${bd.speedBonus})`,
+          cx,
+          cy + 14
+        );
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.fillText(
+          state.currentLevel === 1
+            ? `Total: ${state.score}  •  Click for Level 2`
+            : `Total: ${state.score}  •  Click to replay`,
+          cx,
+          cy + 36
+        );
+      } else {
+        ctx.fillText(
+          state.currentLevel === 1
+            ? `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click for Level 2`
+            : `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`,
+          cx,
+          cy + 20
+        );
+      }
       ctx.restore();
     }
 
@@ -2733,9 +2792,7 @@
       if (hudElements.score) hudElements.score.textContent = String(state.score);
     }
 
-    const wholeSeconds = state.gameState === GAME_STATE.PLAYING
-      ? Math.floor(state.stateElapsed)
-      : (hudCache.timerSeconds ?? 0);
+    const wholeSeconds = Math.floor(state.levelTime);
     if (wholeSeconds !== hudCache.timerSeconds) {
       hudCache.timerSeconds = wholeSeconds;
       if (hudElements.timer) hudElements.timer.textContent = formatTimer(wholeSeconds);
