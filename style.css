@@ -125,6 +125,26 @@ body {
   opacity: 0.65;
 }
 
+@media (max-width: 480px) {
+  .hud-bar {
+    gap: 8px;
+    padding: 6px 10px;
+  }
+
+  .hud-label {
+    font-size: 9px;
+  }
+
+  .hud-value {
+    font-size: 12px;
+  }
+
+  .hud-restart-btn {
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;
