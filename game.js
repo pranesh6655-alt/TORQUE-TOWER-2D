@@ -8,6 +8,79 @@
   const VIEWPORT_PADDING = 32; // Matches .game-shell horizontal/vertical padding (16px * 2)
   const HUD_RESERVE_HEIGHT = 56; // Reserves space above canvas for .hud-bar
 
+  // ---------------------------------------------------------------------------
+  // Web Audio API Synthesizer (Phase 17)
+  // ---------------------------------------------------------------------------
+
+  const sound = {
+    ctx: null,
+    muted: false,
+
+    ensureContext() {
+      if (this.muted) return null;
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    },
+
+    playTone(freqStart, freqEnd, duration, type = 'sine', volume = 0.12, delay = 0) {
+      const ac = this.ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freqStart, now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(volume, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    },
+
+    force(absTorque = 400) {
+      const pitch = clamp(150 + absTorque * 0.12, 140, 320);
+      this.playTone(pitch, pitch * 0.45, 0.09, 'triangle', 0.14);
+    },
+
+    switchTrigger(active) {
+      if (active) {
+        this.playTone(440, 660, 0.09, 'sine', 0.12, 0);
+        this.playTone(660, 880, 0.14, 'sine', 0.1, 0.06);
+      } else {
+        this.playTone(420, 260, 0.12, 'triangle', 0.1, 0);
+      }
+    },
+
+    win() {
+      this.playTone(523.25, 523.25, 0.14, 'triangle', 0.12, 0);
+      this.playTone(659.25, 659.25, 0.14, 'triangle', 0.12, 0.1);
+      this.playTone(783.99, 783.99, 0.28, 'triangle', 0.14, 0.2);
+    },
+
+    lose() {
+      this.playTone(280, 140, 0.3, 'sawtooth', 0.07, 0);
+    },
+  };
+
+  function toggleMute() {
+    sound.muted = !sound.muted;
+    const btn = document.getElementById('hudMuteBtn');
+    if (btn) {
+      btn.textContent = sound.muted ? '🔇' : '🔊';
+      btn.classList.toggle('is-muted', sound.muted);
+    }
+  }
+
   // Global game states
   const GAME_STATE = Object.freeze({
     MENU: 'MENU',
@@ -433,7 +506,80 @@
   // ---------------------------------------------------------------------------
 
   const state = {
-    // Global game states
+    // ---------------------------------------------------------------------------
+  // Web Audio API Synthesizer (Phase 17)
+  // ---------------------------------------------------------------------------
+
+  const sound = {
+    ctx: null,
+    muted: false,
+
+    ensureContext() {
+      if (this.muted) return null;
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        this.ctx = new AudioCtx();
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      return this.ctx;
+    },
+
+    playTone(freqStart, freqEnd, duration, type = 'sine', volume = 0.12, delay = 0) {
+      const ac = this.ensureContext();
+      if (!ac) return;
+      const now = ac.currentTime + delay;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freqStart, now);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + duration);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(volume, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    },
+
+    force(absTorque = 400) {
+      const pitch = clamp(150 + absTorque * 0.12, 140, 320);
+      this.playTone(pitch, pitch * 0.45, 0.09, 'triangle', 0.14);
+    },
+
+    switchTrigger(active) {
+      if (active) {
+        this.playTone(440, 660, 0.09, 'sine', 0.12, 0);
+        this.playTone(660, 880, 0.14, 'sine', 0.1, 0.06);
+      } else {
+        this.playTone(420, 260, 0.12, 'triangle', 0.1, 0);
+      }
+    },
+
+    win() {
+      this.playTone(523.25, 523.25, 0.14, 'triangle', 0.12, 0);
+      this.playTone(659.25, 659.25, 0.14, 'triangle', 0.12, 0.1);
+      this.playTone(783.99, 783.99, 0.28, 'triangle', 0.14, 0.2);
+    },
+
+    lose() {
+      this.playTone(280, 140, 0.3, 'sawtooth', 0.07, 0);
+    },
+  };
+
+  function toggleMute() {
+    sound.muted = !sound.muted;
+    const btn = document.getElementById('hudMuteBtn');
+    if (btn) {
+      btn.textContent = sound.muted ? '🔇' : '🔊';
+      btn.classList.toggle('is-muted', sound.muted);
+    }
+  }
+
+  // Global game states
     gameState: GAME_STATE.MENU,
     stateElapsed: 0,
     currentLevel: 0,
@@ -808,6 +954,7 @@
 
     spawnSparks(pointX, pointY, torque >= 0 ? '#f59e0b' : '#38bdf8', 7, 130);
     state.shakeIntensity = Math.min(state.shakeIntensity + 2.5, 6);
+    sound.force(Math.abs(torque));
 
     return true;
   }
@@ -1506,6 +1653,7 @@
 
     spawnSparks(sw.x, sw.y, sw.isActive ? '#34d399' : '#f59e0b', 16, 190);
     state.shakeIntensity = Math.min(state.shakeIntensity + 4.5, 7);
+    sound.switchTrigger(sw.isActive);
   }
 
   function stepSwitches() {
@@ -1702,6 +1850,7 @@
       } else {
         setGameState(GAME_STATE.LEVEL_COMPLETE);
       }
+      sound.win();
     }
   }
 
@@ -1728,6 +1877,7 @@
     state.outOfForcesTimer += dt;
     if (state.outOfForcesTimer >= state.failSettleDelay) {
       setGameState(GAME_STATE.GAME_OVER);
+      sound.lose();
     }
   }
 
@@ -2926,6 +3076,11 @@
   const hudRestartBtn = document.getElementById('hudRestartBtn');
   if (hudRestartBtn) {
     hudRestartBtn.addEventListener('click', resetLevel);
+  }
+
+  const hudMuteBtn = document.getElementById('hudMuteBtn');
+  if (hudMuteBtn) {
+    hudMuteBtn.addEventListener('click', toggleMute);
   }
 
   if (modalElements.actionBtn) {
