@@ -2805,23 +2805,49 @@
     modalElements.overlay.hidden = false;
   }
 
-  function handleModalAction() {
-    if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
+  /**
+   * Cleanly resets the active level's platforms, pivots, velocities, switches,
+   * projectiles, goal zones, timer, and force resources without touching listeners
+   * or spawning duplicate animation loops.
+   */
+  function resetLevel() {
+    state.ripples.length = 0;
+    state.forcePreview = null;
+    state.forceCooldownTimer = 0;
+    state.outOfForcesTimer = 0;
+    state.levelTime = 0;
+    state.lastScoreBreakdown = null;
+
+    if (state.currentLevel === 2) {
       loadLevel2();
-    } else if (state.gameState === GAME_STATE.WIN) {
-      state.score = 0;
-      state.levelScores = { 1: 0, 2: 0 };
+    } else {
       loadLevel1();
-    } else if (state.gameState === GAME_STATE.GAME_OVER) {
-      if (state.currentLevel === 2) {
-        loadLevel2();
-      } else {
-        loadLevel1();
-      }
     }
+
     setGameState(GAME_STATE.PLAYING);
     syncHUD();
     syncModal();
+  }
+
+  function handleModalAction() {
+    if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
+      loadLevel2();
+      setGameState(GAME_STATE.PLAYING);
+      syncHUD();
+      syncModal();
+    } else if (state.gameState === GAME_STATE.WIN) {
+      state.score = 0;
+      state.levelScores = { 1: 0, 2: 0 };
+      state.currentLevel = 1;
+      resetLevel();
+    } else if (state.gameState === GAME_STATE.GAME_OVER) {
+      resetLevel();
+    }
+  }
+
+  const hudRestartBtn = document.getElementById('hudRestartBtn');
+  if (hudRestartBtn) {
+    hudRestartBtn.addEventListener('click', resetLevel);
   }
 
   if (modalElements.actionBtn) {
@@ -2851,6 +2877,7 @@
     setupPreviewScene,
     loadLevel1,
     loadLevel2,
+    resetLevel,
     hitTestCircle,
     hitTestRect,
     createPlatform,
