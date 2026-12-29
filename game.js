@@ -439,10 +439,14 @@
     score: 0,
     world: createEmptyWorld(),
 
-    // Force application & allowance state (Phase 5)
+    // Force application & resource cap state
     maxForces: 6,
     forcesRemaining: 6,
     forceImpulseMagnitude: 9.0, // Scales r * F into angular impulse for crisp, weighty kicks
+    forceCooldown: 0.18,        // Brief anti-spam cooldown between impulses (seconds)
+    forceCooldownTimer: 0,
+    outOfForcesTimer: 0,        // Graceful settle timer before triggering GAME_OVER
+    failSettleDelay: 2.0,
     forcePreview: null,
 
     // Timing & render metrics
@@ -778,13 +782,15 @@
    * and deducts one charge from the player's force allowance.
    */
   function applyPlayerForce(preview) {
-    if (!preview || state.forcesRemaining <= 0) return false;
+    if (!preview || state.forcesRemaining <= 0 || state.forceCooldownTimer > 0) return false;
 
     const { platform, pivot, torque, pointX, pointY } = preview;
     if (!platform || platform.kind !== 'dynamic' || (pivot && pivot.locked)) return false;
 
     applyTorqueImpulse(platform, torque, pivot);
     state.forcesRemaining = Math.max(0, state.forcesRemaining - 1);
+    state.forceCooldownTimer = state.forceCooldown;
+    state.outOfForcesTimer = 0;
 
     state.ripples.push({
       x: pointX,
@@ -839,6 +845,10 @@
     state.elapsed += dt;
     state.stateElapsed += dt;
 
+    if (state.forceCooldownTimer > 0) {
+      state.forceCooldownTimer = Math.max(0, state.forceCooldownTimer - dt);
+    }
+
     // Smoothed FPS counter updated every 0.25s
     state.fpsAccumTime += dt;
     state.fpsFrameCount += 1;
@@ -853,8 +863,12 @@
     // Process captured clicks/taps
     const clicks = input.consumeClicks();
     for (const click of clicks) {
-      if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
-        loadLevel1();
+      if (state.gameState === GAME_STATE.LEVEL_COMPLETE || state.gameState === GAME_STATE.GAME_OVER) {
+        if (state.currentLevel === 2 && typeof loadLevel2 === 'function') {
+          loadLevel2();
+        } else {
+          loadLevel1();
+        }
         setGameState(GAME_STATE.PLAYING);
         continue;
       }
@@ -898,6 +912,7 @@
       stepPhysics(dt);
       stepSwitches();
       stepGoalDetection(dt);
+      stepFailCheck(dt);
     }
 
     input.endFrame();
@@ -1594,6 +1609,32 @@
     }
   }
 
+  /**
+   * Graceful fail check: triggers GAME_OVER if forces reach 0 and objectives
+   * remain unconfirmed after beams and projectiles have had time to settle.
+   */
+  function stepFailCheck(dt) {
+    if (state.gameState !== GAME_STATE.PLAYING) return;
+    if (state.forcesRemaining > 0) {
+      state.outOfForcesTimer = 0;
+      return;
+    }
+
+    // Wait while any platform is actively holding alignment
+    const anyHolding =
+      state.world.platforms.some((p) => p.targetAngle !== null && p.aligned && !p.confirmed) ||
+      state.world.goalZones.some((g) => !g.hidden && g.occupied && !g.confirmed);
+    if (anyHolding) {
+      state.outOfForcesTimer = 0;
+      return;
+    }
+
+    state.outOfForcesTimer += dt;
+    if (state.outOfForcesTimer >= state.failSettleDelay) {
+      setGameState(GAME_STATE.GAME_OVER);
+    }
+  }
+
   function drawTargetAngleIndicators() {
     const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 5.2);
 
@@ -2240,6 +2281,8 @@
     state.currentLevel = 1;
     state.maxForces = 8;
     state.forcesRemaining = 8;
+    state.forceCooldownTimer = 0;
+    state.outOfForcesTimer = 0;
     state.forcePreview = null;
 
     // 1. Single primary rotatable platform centered with generous breathing room
@@ -2428,11 +2471,35 @@
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#34d399';
       ctx.font = '700 26px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText('LEVEL 1 COMPLETE!', cx, cy - 14);
+      ctx.fillText(`LEVEL ${state.currentLevel} COMPLETE!`, cx, cy - 14);
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
       ctx.fillText(`Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`, cx, cy + 20);
+      ctx.restore();
+    }
+
+    // Graceful Game Over overlay when resources run out
+    if (state.gameState === GAME_STATE.GAME_OVER) {
+      const cx = LOGICAL_WIDTH / 2;
+      const cy = 220;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.strokeStyle = '#f87171';
+      ctx.lineWidth = 2;
+      traceRoundedRect(cx - 170, cy - 52, 340, 104, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f87171';
+      ctx.font = '700 26px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('OUT OF FORCES', cx, cy - 14);
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('Level failed  •  Click to retry', cx, cy + 20);
       ctx.restore();
     }
 
