@@ -464,8 +464,10 @@
     displayWidth: LOGICAL_WIDTH,
     displayHeight: LOGICAL_HEIGHT,
 
-    // Visual click feedback ripples (cleared as they fade)
+    // Visual click feedback ripples & Phase 16 polish effects
     ripples: [],
+    particles: [],
+    shakeIntensity: 0,
   };
 
   /**
@@ -804,6 +806,9 @@
       color: torque >= 0 ? '245, 158, 11' : '56, 189, 248',
     });
 
+    spawnSparks(pointX, pointY, torque >= 0 ? '#f59e0b' : '#38bdf8', 7, 130);
+    state.shakeIntensity = Math.min(state.shakeIntensity + 2.5, 6);
+
     return true;
   }
 
@@ -828,6 +833,50 @@
     }
 
     state.forcePreview = buildForcePreviewAt(input.x, input.y);
+  }
+
+  function spawnSparks(x, y, color, count = 12, speed = 170) {
+    for (let i = 0; i < count; i += 1) {
+      const angle = (Math.PI * 2 * i) / count + (Math.random() - 0.5) * 0.45;
+      const mag = speed * (0.45 + Math.random() * 0.7);
+      state.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * mag,
+        vy: Math.sin(angle) * mag,
+        life: 0,
+        maxLife: 0.35 + Math.random() * 0.25,
+        size: 2 + Math.random() * 2.5,
+        color,
+      });
+    }
+  }
+
+  function updateParticles(dt) {
+    for (let i = state.particles.length - 1; i >= 0; i -= 1) {
+      const p = state.particles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        state.particles.splice(i, 1);
+        continue;
+      }
+      p.vy += 260 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+  }
+
+  function drawParticles() {
+    for (const p of state.particles) {
+      const alpha = 1 - p.life / p.maxLife;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * (0.5 + 0.5 * alpha), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
   }
 
   function updateRipples(dt) {
@@ -909,6 +958,10 @@
     }
 
     updateRipples(dt);
+    updateParticles(dt);
+    if (state.shakeIntensity > 0) {
+      state.shakeIntensity = Math.max(0, state.shakeIntensity - dt * 18);
+    }
 
     if (state.gameState === GAME_STATE.PLAYING) {
       stepPhysics(dt);
@@ -1450,6 +1503,9 @@
       duration: 0.45,
       color: sw.isActive ? '34, 197, 94' : '245, 158, 11',
     });
+
+    spawnSparks(sw.x, sw.y, sw.isActive ? '#34d399' : '#f59e0b', 16, 190);
+    state.shakeIntensity = Math.min(state.shakeIntensity + 4.5, 7);
   }
 
   function stepSwitches() {
@@ -2615,13 +2671,32 @@
   }
 
   function render() {
-    ctx.fillStyle = '#111822';
-    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    // Soft radial backdrop glow + subtle screen shake wrapper
+    ctx.save();
+    if (state.shakeIntensity > 0.05) {
+      const sx = (Math.random() - 0.5) * 2 * state.shakeIntensity;
+      const sy = (Math.random() - 0.5) * 2 * state.shakeIntensity;
+      ctx.translate(sx, sy);
+    }
+
+    const bgGrad = ctx.createRadialGradient(
+      LOGICAL_WIDTH / 2,
+      LOGICAL_HEIGHT * 0.32,
+      40,
+      LOGICAL_WIDTH / 2,
+      LOGICAL_HEIGHT / 2,
+      LOGICAL_HEIGHT * 0.72
+    );
+    bgGrad.addColorStop(0, '#172233');
+    bgGrad.addColorStop(1, '#0d131c');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(-10, -10, LOGICAL_WIDTH + 20, LOGICAL_HEIGHT + 20);
 
     drawGrid();
     drawWorld();
     drawLevel1Guide();
     drawForcePreview();
+    drawParticles();
 
     // Compact title banner when on MENU so platforms remain unobstructed
     if (state.gameState === GAME_STATE.MENU) {
@@ -2647,6 +2722,7 @@
     drawPointerFeedback();
     drawDiagnostics();
     drawForceAllowanceHUD();
+    ctx.restore();
   }
 
   // ---------------------------------------------------------------------------
@@ -2812,6 +2888,8 @@
    */
   function resetLevel() {
     state.ripples.length = 0;
+    state.particles.length = 0;
+    state.shakeIntensity = 0;
     state.forcePreview = null;
     state.forceCooldownTimer = 0;
     state.outOfForcesTimer = 0;
