@@ -356,14 +356,15 @@
       y: options.y ?? LOGICAL_HEIGHT / 2,
       radius: options.radius ?? 16,
       targetId: options.targetId ?? null,
-      targetType: options.targetType ?? null, // 'platform' | 'pivot' | 'forcePoint'
+      targetType: options.targetType ?? null, // 'platform' | 'pivot' | 'goal' | 'forcePoint'
+      targetAction: options.targetAction ?? null, // 'unlockPivot' | 'openGate' | 'togglePlatform' | 'revealGoal'
       mode: options.mode ?? 'toggle', // 'toggle' | 'momentary' | 'trigger'
       isActive: options.isActive ?? false,
       hovered: false,
       triggersOnce: options.triggersOnce ?? false,
       hasTriggered: false,
       label: options.label ?? '',
-      colorOff: options.colorOff ?? '#64748b',
+      colorOff: options.colorOff ?? '#f59e0b',
       colorOn: options.colorOn ?? '#22c55e',
     };
   }
@@ -408,6 +409,7 @@
       holdTimer: 0,
       occupied: false,
       confirmed: false,
+      hidden: options.hidden ?? false,
     };
   }
 
@@ -857,6 +859,22 @@
         continue;
       }
 
+      // Check direct click/tap on interactive switches first
+      let clickedSwitch = null;
+      for (const sw of state.world.switches) {
+        if (hitTestCircle(click.x, click.y, sw.x, sw.y, sw.radius + 6)) {
+          clickedSwitch = sw;
+          break;
+        }
+      }
+      if (clickedSwitch) {
+        if (state.gameState === GAME_STATE.MENU) {
+          setGameState(GAME_STATE.PLAYING);
+        }
+        activateSwitch(clickedSwitch);
+        continue;
+      }
+
       const preview = buildForcePreviewAt(click.x, click.y);
       if (preview && state.forcesRemaining > 0) {
         if (state.gameState === GAME_STATE.MENU) {
@@ -878,6 +896,7 @@
 
     if (state.gameState === GAME_STATE.PLAYING) {
       stepPhysics(dt);
+      stepSwitches();
       stepGoalDetection(dt);
     }
 
@@ -1327,33 +1346,183 @@
   }
 
   function drawWorld() {
-    // 1. Swing range guides behind dynamic platforms
+    // 1. Switch tether lines behind platforms so connections read clearly
+    drawSwitchTethers();
+
+    // 2. Swing range guides behind dynamic platforms
     for (const platform of state.world.platforms) {
       const pivot = findPivotById(platform.pivotId);
       if (pivot) drawPivotSwingArc(platform, pivot);
     }
 
-    // 2. Static walls/platforms underneath active rotatable beams
+    // 3. Static walls/platforms underneath active rotatable beams
     for (const platform of state.world.platforms) {
       if (platform.kind === 'static') drawPlatform(platform);
     }
 
-    // 3. Active rotatable & target platforms
+    // 4. Active rotatable & target platforms
     for (const platform of state.world.platforms) {
       if (platform.kind !== 'static') drawPlatform(platform);
     }
 
-    // 4. Pivots rendered on top so bearings visually pin beams in place
+    // 5. Pivots rendered on top so bearings visually pin beams in place
     for (const pivot of state.world.pivots) {
       drawPivot(pivot);
     }
 
-    // 5. Target angle ghost indicators & glowing goal zones
+    // 6. Environmental switches
+    drawSwitches();
+
+    // 7. Target angle ghost indicators & glowing goal zones
     drawTargetAngleIndicators();
     drawGoalZones();
 
-    // 6. Projectiles / weights
+    // 8. Projectiles / weights
     drawProjectiles();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Environmental Switches (Phase 9)
+  // ---------------------------------------------------------------------------
+
+  function findSwitchTarget(sw) {
+    if (!sw.targetId) return null;
+    if (sw.targetType === 'pivot') {
+      return state.world.pivots.find((p) => p.id === sw.targetId) || null;
+    }
+    if (sw.targetType === 'goal') {
+      return state.world.goalZones.find((g) => g.id === sw.targetId) || null;
+    }
+    if (sw.targetType === 'platform') {
+      return state.world.platforms.find((p) => p.id === sw.targetId) || null;
+    }
+    return null;
+  }
+
+  function applySwitchEffect(sw, active) {
+    const target = findSwitchTarget(sw);
+    if (!target) return;
+
+    if (sw.targetAction === 'unlockPivot' || sw.targetType === 'pivot') {
+      target.locked = !active;
+    } else if (sw.targetAction === 'openGate') {
+      target.visible = !active;
+    } else if (sw.targetAction === 'togglePlatform') {
+      target.visible = active;
+    } else if (sw.targetAction === 'revealGoal' || sw.targetType === 'goal') {
+      target.hidden = !active;
+    }
+  }
+
+  function activateSwitch(sw) {
+    if (!sw) return;
+    if (sw.triggersOnce && sw.hasTriggered) return;
+
+    if (sw.mode === 'toggle') {
+      sw.isActive = !sw.isActive;
+    } else {
+      sw.isActive = true;
+    }
+    sw.hasTriggered = true;
+    applySwitchEffect(sw, sw.isActive);
+
+    state.ripples.push({
+      x: sw.x,
+      y: sw.y,
+      age: 0,
+      duration: 0.45,
+      color: sw.isActive ? '34, 197, 94' : '245, 158, 11',
+    });
+  }
+
+  function stepSwitches() {
+    for (const sw of state.world.switches) {
+      let touched = false;
+      for (const proj of state.world.projectiles) {
+        if (!proj.active) continue;
+        const dist = Math.hypot(proj.x - sw.x, proj.y - sw.y);
+        if (dist <= sw.radius + proj.radius) {
+          touched = true;
+          break;
+        }
+      }
+
+      if (touched && !sw.hasTriggered) {
+        activateSwitch(sw);
+      } else if (sw.mode === 'momentary' && !touched && sw.isActive) {
+        sw.isActive = false;
+        sw.hasTriggered = false;
+        applySwitchEffect(sw, false);
+      }
+    }
+  }
+
+  function drawSwitchTethers() {
+    for (const sw of state.world.switches) {
+      const target = findSwitchTarget(sw);
+      if (!target) continue;
+
+      const color = sw.isActive ? sw.colorOn : sw.colorOff;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = sw.isActive ? 0.72 : 0.35;
+      ctx.lineWidth = sw.isActive ? 2.5 : 1.75;
+      ctx.setLineDash([7, 6]);
+      ctx.lineDashOffset = sw.isActive ? -state.elapsed * 32 : 0;
+      ctx.beginPath();
+      ctx.moveTo(sw.x, sw.y);
+      ctx.lineTo(target.x, target.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawSwitches() {
+    const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.5);
+
+    for (const sw of state.world.switches) {
+      const color = sw.isActive ? sw.colorOn : sw.colorOff;
+      const r = sw.radius;
+
+      ctx.save();
+      ctx.translate(sw.x, sw.y);
+
+      // Subtle glow when active or hovered
+      if (sw.isActive || sw.hovered) {
+        ctx.fillStyle = sw.isActive
+          ? `rgba(34, 197, 94, ${(0.18 + pulse * 0.14).toFixed(3)})`
+          : 'rgba(245, 158, 11, 0.2)';
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 7, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Outer metallic housing
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = color;
+      ctx.lineWidth = sw.hovered ? 3 : 2.25;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner button core
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.54, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Optional short label
+      if (sw.label) {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ctx.fillStyle = color;
+        ctx.fillText(sw.label, 0, r + 6);
+      }
+
+      ctx.restore();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1389,6 +1558,11 @@
     // 2. Object-delivery goal zone checks
     for (const goal of state.world.goalZones) {
       totalGoals += 1;
+      if (goal.hidden) {
+        goal.occupied = false;
+        goal.holdTimer = 0;
+        continue;
+      }
       let occupied = false;
 
       for (const proj of state.world.projectiles) {
@@ -1485,6 +1659,7 @@
     const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.2);
 
     for (const goal of state.world.goalZones) {
+      if (goal.hidden) continue;
       const progress = clamp(goal.holdTimer / Math.max(0.01, goal.holdDuration), 0, 1);
       const active = goal.occupied || goal.confirmed;
       const rgb = active ? '52, 211, 153' : '16, 185, 129';
