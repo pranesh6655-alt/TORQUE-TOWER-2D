@@ -292,6 +292,14 @@
       color: options.color ?? '#334155',
       strokeColor: options.strokeColor ?? '#64748b',
       visible: options.visible ?? true,
+
+      // Phase 7: Optional target-angle alignment goal
+      targetAngle: options.targetAngle ?? null,
+      angleTolerance: options.angleTolerance ?? (3 * Math.PI) / 180, // ±3°
+      holdDuration: options.holdDuration ?? 0.8,
+      holdTimer: 0,
+      aligned: false,
+      confirmed: false,
     };
   }
 
@@ -388,6 +396,22 @@
   }
 
   /**
+   * Creates a glowing goal zone where a projectile/weight must hold briefly.
+   */
+  function createGoalZone(options = {}) {
+    return {
+      id: options.id ?? generateId('goal'),
+      x: options.x ?? LOGICAL_WIDTH / 2,
+      y: options.y ?? LOGICAL_HEIGHT / 2,
+      radius: options.radius ?? 34,
+      holdDuration: options.holdDuration ?? 0.8,
+      holdTimer: 0,
+      occupied: false,
+      confirmed: false,
+    };
+  }
+
+  /**
    * Creates a clean container for all active level entities.
    */
   function createEmptyWorld() {
@@ -397,6 +421,7 @@
       forcePoints: [],
       switches: [],
       projectiles: [],
+      goalZones: [],
     };
   }
 
@@ -847,6 +872,7 @@
 
     if (state.gameState === GAME_STATE.PLAYING) {
       stepPhysics(dt);
+      stepGoalDetection(dt);
     }
 
     input.endFrame();
@@ -1316,8 +1342,190 @@
       drawPivot(pivot);
     }
 
-    // 5. Projectiles / weights
+    // 5. Target angle ghost indicators & glowing goal zones
+    drawTargetAngleIndicators();
+    drawGoalZones();
+
+    // 6. Projectiles / weights
     drawProjectiles();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Goal Zones & Alignment Detection (Phase 7)
+  // ---------------------------------------------------------------------------
+
+  function stepGoalDetection(dt) {
+    let totalGoals = 0;
+    let confirmedGoals = 0;
+
+    // 1. Platform target-angle alignment checks
+    for (const platform of state.world.platforms) {
+      if (platform.targetAngle === null || platform.targetAngle === undefined) continue;
+      totalGoals += 1;
+
+      const delta = Math.abs(platform.angle - platform.targetAngle);
+      platform.aligned = delta <= platform.angleTolerance;
+
+      if (platform.aligned) {
+        platform.holdTimer = Math.min(platform.holdDuration, platform.holdTimer + dt);
+        if (platform.holdTimer >= platform.holdDuration) {
+          platform.confirmed = true;
+        }
+      } else {
+        platform.holdTimer = Math.max(0, platform.holdTimer - dt * 1.5);
+      }
+
+      if (platform.confirmed) {
+        confirmedGoals += 1;
+      }
+    }
+
+    // 2. Object-delivery goal zone checks
+    for (const goal of state.world.goalZones) {
+      totalGoals += 1;
+      let occupied = false;
+
+      for (const proj of state.world.projectiles) {
+        if (!proj.active) continue;
+        const dist = Math.hypot(proj.x - goal.x, proj.y - goal.y);
+        if (dist <= goal.radius + proj.radius * 0.5) {
+          occupied = true;
+          break;
+        }
+      }
+
+      goal.occupied = occupied;
+      if (occupied) {
+        goal.holdTimer = Math.min(goal.holdDuration, goal.holdTimer + dt);
+        if (goal.holdTimer >= goal.holdDuration) {
+          goal.confirmed = true;
+        }
+      } else {
+        goal.holdTimer = Math.max(0, goal.holdTimer - dt * 1.5);
+      }
+
+      if (goal.confirmed) {
+        confirmedGoals += 1;
+      }
+    }
+
+    if (totalGoals > 0 && confirmedGoals === totalGoals) {
+      setGameState(GAME_STATE.LEVEL_COMPLETE);
+    }
+  }
+
+  function drawTargetAngleIndicators() {
+    const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 5.2);
+
+    for (const platform of state.world.platforms) {
+      if (!platform.visible || platform.targetAngle === null || platform.targetAngle === undefined) {
+        continue;
+      }
+
+      const pivot = findPivotById(platform.pivotId);
+      const halfW = platform.width / 2;
+      const halfH = platform.height / 2;
+      const ox = platform.pivotOffset ? platform.pivotOffset.x : 0;
+      const oy = platform.pivotOffset ? platform.pivotOffset.y : 0;
+      const originX = pivot ? pivot.x : platform.x;
+      const originY = pivot ? pivot.y : platform.y;
+
+      const isConfirmed = platform.confirmed;
+      const isAligned = platform.aligned;
+      const progress = clamp(platform.holdTimer / Math.max(0.01, platform.holdDuration), 0, 1);
+
+      const rgb = isConfirmed || isAligned ? '52, 211, 153' : '56, 189, 248';
+      const strokeAlpha = isConfirmed
+        ? 0.85
+        : isAligned
+          ? 0.58 + pulse * 0.34
+          : 0.28 + pulse * 0.14;
+
+      // Ghost dashed beam silhouette at targetAngle
+      ctx.save();
+      ctx.translate(originX, originY);
+      ctx.rotate(platform.targetAngle);
+      ctx.translate(-ox, -oy);
+
+      if (isAligned || isConfirmed) {
+        ctx.fillStyle = `rgba(${rgb}, ${(isConfirmed ? 0.18 : 0.08 + pulse * 0.08).toFixed(3)})`;
+        traceRoundedRect(-halfW - 3, -halfH - 3, platform.width + 6, platform.height + 6, 8);
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = `rgba(${rgb}, ${strokeAlpha.toFixed(3)})`;
+      ctx.lineWidth = isAligned || isConfirmed ? 2.2 : 1.5;
+      ctx.setLineDash([7, 5]);
+      traceRoundedRect(-halfW, -halfH, platform.width, platform.height, 6);
+      ctx.stroke();
+      ctx.restore();
+
+      // Hold-progress ring around the pivot
+      if (progress > 0) {
+        ctx.save();
+        ctx.translate(originX, originY);
+        ctx.strokeStyle = isConfirmed ? '#34d399' : '#10b981';
+        ctx.lineWidth = 3.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, (pivot ? pivot.radius : 10) + 10, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawGoalZones() {
+    const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.2);
+
+    for (const goal of state.world.goalZones) {
+      const progress = clamp(goal.holdTimer / Math.max(0.01, goal.holdDuration), 0, 1);
+      const active = goal.occupied || goal.confirmed;
+      const rgb = active ? '52, 211, 153' : '16, 185, 129';
+
+      ctx.save();
+      ctx.translate(goal.x, goal.y);
+
+      // Soft pulsing radial glow
+      const glowRadius = goal.radius + 10 + pulse * 6;
+      const glow = ctx.createRadialGradient(0, 0, goal.radius * 0.2, 0, 0, glowRadius);
+      glow.addColorStop(0, `rgba(${rgb}, ${(active ? 0.34 : 0.16 + pulse * 0.08).toFixed(3)})`);
+      glow.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Outer dashed zone boundary
+      ctx.strokeStyle = `rgba(${rgb}, ${(active ? 0.92 : 0.52 + pulse * 0.22).toFixed(3)})`;
+      ctx.lineWidth = active ? 2.5 : 1.75;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, goal.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Hold-progress arc
+      if (progress > 0) {
+        ctx.strokeStyle = '#6ee7b7';
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, goal.radius + 5, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Label or checkmark
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = active ? '#a7f3d0' : 'rgba(110, 231, 183, 0.8)';
+      ctx.font = goal.confirmed
+        ? '700 18px system-ui, sans-serif'
+        : '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.fillText(goal.confirmed ? '✓' : 'GOAL', 0, 0);
+
+      ctx.restore();
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1605,6 +1813,9 @@
       pivotId: centerPivot.id,
       pivotOffset: { x: 0, y: 0 },
       kind: 'dynamic',
+      targetAngle: 0, // Level alignment goal (±3° tolerance)
+      angleTolerance: (3 * Math.PI) / 180,
+      holdDuration: 0.8,
     });
     centerPivot.platformId = centerBeam.id;
 
@@ -1685,6 +1896,16 @@
       shape: 'box',
     });
     state.world.projectiles.push(ball, block);
+
+    // 6. Glowing goal zone positioned over the target shelf
+    const goalZone = createGoalZone({
+      id: 'preview_goal_zone',
+      x: 470,
+      y: 616,
+      radius: 34,
+      holdDuration: 0.8,
+    });
+    state.world.goalZones.push(goalZone);
   }
 
   /**
