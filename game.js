@@ -871,23 +871,7 @@
     // Process captured clicks/taps
     const clicks = input.consumeClicks();
     for (const click of clicks) {
-      if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
-        if (state.currentLevel === 1) {
-          loadLevel2();
-        } else {
-          loadLevel1();
-        }
-        setGameState(GAME_STATE.PLAYING);
-        continue;
-      }
-
-      if (state.gameState === GAME_STATE.GAME_OVER) {
-        if (state.currentLevel === 2) {
-          loadLevel2();
-        } else {
-          loadLevel1();
-        }
-        setGameState(GAME_STATE.PLAYING);
+      if (state.gameState === GAME_STATE.LEVEL_COMPLETE || state.gameState === GAME_STATE.GAME_OVER || state.gameState === GAME_STATE.WIN) {
         continue;
       }
 
@@ -1653,10 +1637,15 @@
         forceBonus,
         speedBonus,
         accuracyBonus,
+        accuracyPct: accuracyBonus,
         levelTotal,
         time: state.levelTime,
       };
-      setGameState(GAME_STATE.LEVEL_COMPLETE);
+      if (state.currentLevel >= 2) {
+        setGameState(GAME_STATE.WIN);
+      } else {
+        setGameState(GAME_STATE.LEVEL_COMPLETE);
+      }
     }
   }
 
@@ -2655,78 +2644,6 @@
       ctx.fillText('Click above or below the beam to push', cx, 238);
     }
 
-    // Simple Level Complete confirmation overlay
-    if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
-      const cx = LOGICAL_WIDTH / 2;
-      const cy = 220;
-      ctx.save();
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
-      ctx.strokeStyle = '#34d399';
-      ctx.lineWidth = 2;
-      traceRoundedRect(cx - 170, cy - 52, 340, 104, 12);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#34d399';
-      ctx.font = '700 26px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText(`LEVEL ${state.currentLevel} COMPLETE!`, cx, cy - 14);
-
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '500 13px system-ui, -apple-system, "Segoe UI", sans-serif';
-      const bd = state.lastScoreBreakdown;
-      if (bd) {
-        ctx.fillText(
-          `+${bd.levelTotal} pts  (F:${bd.forceBonus}  A:${bd.accuracyBonus}  S:${bd.speedBonus})`,
-          cx,
-          cy + 14
-        );
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
-        ctx.fillText(
-          state.currentLevel === 1
-            ? `Total: ${state.score}  •  Click for Level 2`
-            : `Total: ${state.score}  •  Click to replay`,
-          cx,
-          cy + 36
-        );
-      } else {
-        ctx.fillText(
-          state.currentLevel === 1
-            ? `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click for Level 2`
-            : `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`,
-          cx,
-          cy + 20
-        );
-      }
-      ctx.restore();
-    }
-
-    // Graceful Game Over overlay when resources run out
-    if (state.gameState === GAME_STATE.GAME_OVER) {
-      const cx = LOGICAL_WIDTH / 2;
-      const cy = 220;
-      ctx.save();
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-      ctx.strokeStyle = '#f87171';
-      ctx.lineWidth = 2;
-      traceRoundedRect(cx - 170, cy - 52, 340, 104, 12);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#f87171';
-      ctx.font = '700 26px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText('OUT OF FORCES', cx, cy - 14);
-
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText('Level failed  •  Click to retry', cx, cy + 20);
-      ctx.restore();
-    }
-
     drawPointerFeedback();
     drawDiagnostics();
     drawForceAllowanceHUD();
@@ -2747,6 +2664,7 @@
 
     update(dt);
     syncHUD();
+    syncModal();
     render();
 
     requestAnimationFrame(gameLoop);
@@ -2810,12 +2728,113 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Win / Lose / Level Transition Modal (Phase 14)
+  // ---------------------------------------------------------------------------
+
+  const modalElements = {
+    overlay: document.getElementById('modalOverlay'),
+    card: document.getElementById('modalCard'),
+    kicker: document.getElementById('modalKicker'),
+    title: document.getElementById('modalTitle'),
+    stats: document.getElementById('modalStats'),
+    actionBtn: document.getElementById('modalActionBtn'),
+  };
+
+  let lastModalState = null;
+
+  function renderStatBox(label, value) {
+    return `<div class="modal-stat"><span class="modal-stat-label">${label}</span><span class="modal-stat-value">${value}</span></div>`;
+  }
+
+  function syncModal() {
+    const gs = state.gameState;
+    if (gs === lastModalState) return;
+    lastModalState = gs;
+
+    if (!modalElements.overlay || !modalElements.card) return;
+
+    const showModal =
+      gs === GAME_STATE.LEVEL_COMPLETE ||
+      gs === GAME_STATE.WIN ||
+      gs === GAME_STATE.GAME_OVER;
+
+    if (!showModal) {
+      modalElements.overlay.hidden = true;
+      return;
+    }
+
+    modalElements.card.classList.remove('is-win', 'is-lose');
+    const bd = state.lastScoreBreakdown;
+    const timeStr = formatTimer(Math.floor(state.levelTime));
+
+    if (gs === GAME_STATE.LEVEL_COMPLETE) {
+      modalElements.kicker.textContent = `LEVEL ${state.currentLevel}`;
+      modalElements.title.textContent = 'LEVEL COMPLETE';
+      modalElements.actionBtn.textContent = 'Next Level';
+      modalElements.stats.innerHTML = [
+        renderStatBox('SCORE', `${state.score}`),
+        renderStatBox('TIME', timeStr),
+        renderStatBox('ACCURACY', `${bd ? bd.accuracyPct : 100}%`),
+        renderStatBox('FORCES LEFT', `${state.forcesRemaining}/${state.maxForces}`),
+      ].join('');
+    } else if (gs === GAME_STATE.WIN) {
+      modalElements.card.classList.add('is-win');
+      modalElements.kicker.textContent = 'ALL LEVELS CLEARED';
+      modalElements.title.textContent = 'YOU WIN!';
+      modalElements.actionBtn.textContent = 'Play Again';
+      modalElements.stats.innerHTML = [
+        renderStatBox('TOTAL SCORE', `${state.score}`),
+        renderStatBox('LVL 2 TIME', timeStr),
+        renderStatBox('ACCURACY', `${bd ? bd.accuracyPct : 100}%`),
+        renderStatBox('FORCES LEFT', `${state.forcesRemaining}/${state.maxForces}`),
+      ].join('');
+    } else if (gs === GAME_STATE.GAME_OVER) {
+      modalElements.card.classList.add('is-lose');
+      modalElements.kicker.textContent = `LEVEL ${state.currentLevel}`;
+      modalElements.title.textContent = 'OUT OF FORCES';
+      modalElements.actionBtn.textContent = 'Play Again';
+      modalElements.stats.innerHTML = [
+        renderStatBox('SCORE', `${state.score}`),
+        renderStatBox('TIME', timeStr),
+        renderStatBox('FORCES', `0/${state.maxForces}`),
+        renderStatBox('STATUS', 'FAILED'),
+      ].join('');
+    }
+
+    modalElements.overlay.hidden = false;
+  }
+
+  function handleModalAction() {
+    if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
+      loadLevel2();
+    } else if (state.gameState === GAME_STATE.WIN) {
+      state.score = 0;
+      state.levelScores = { 1: 0, 2: 0 };
+      loadLevel1();
+    } else if (state.gameState === GAME_STATE.GAME_OVER) {
+      if (state.currentLevel === 2) {
+        loadLevel2();
+      } else {
+        loadLevel1();
+      }
+    }
+    setGameState(GAME_STATE.PLAYING);
+    syncHUD();
+    syncModal();
+  }
+
+  if (modalElements.actionBtn) {
+    modalElements.actionBtn.addEventListener('click', handleModalAction);
+  }
+
   function init() {
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
     input.attach();
     loadLevel1();
     syncHUD();
+    syncModal();
     requestAnimationFrame(gameLoop);
   }
 

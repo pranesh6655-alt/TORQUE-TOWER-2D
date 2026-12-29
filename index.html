@@ -29,6 +29,14 @@
     <canvas id="gameCanvas" aria-label="Torque Tower game canvas">
       Your browser does not support the HTML5 Canvas element.
     </canvas>
+    <div class="modal-overlay" id="modalOverlay" hidden aria-live="polite">
+      <div class="modal-card" id="modalCard">
+        <p class="modal-kicker" id="modalKicker">LEVEL 1</p>
+        <h2 class="modal-title" id="modalTitle">LEVEL COMPLETE</h2>
+        <div class="modal-stats" id="modalStats"></div>
+        <button type="button" class="modal-btn" id="modalActionBtn">Next Level</button>
+      </div>
+    </div>
   </main>
   <script src="game.js" defer></script>
 </body>
