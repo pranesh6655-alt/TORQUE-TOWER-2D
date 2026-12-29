@@ -405,11 +405,18 @@
   // ---------------------------------------------------------------------------
 
   const state = {
+    // Global game states
     gameState: GAME_STATE.MENU,
     stateElapsed: 0,
     currentLevel: 0,
     score: 0,
     world: createEmptyWorld(),
+
+    // Force application & allowance state (Phase 5)
+    maxForces: 6,
+    forcesRemaining: 6,
+    forceImpulseMagnitude: 9.0, // Scales r * F into angular impulse for crisp, weighty kicks
+    forcePreview: null,
 
     // Timing & render metrics
     lastTimestamp: 0,
@@ -630,6 +637,139 @@
   // Update & Input Dispatch
   // ---------------------------------------------------------------------------
 
+  // ---------------------------------------------------------------------------
+  // Force Application Mechanic (Phase 5)
+  // ---------------------------------------------------------------------------
+
+  const FORCE_HIT_PADDING = 22; // Generous vertical hit zone for mouse & touch
+
+  /**
+   * Transforms a world point into a platform's local coordinate frame
+   * (origin at platform geometric center, X along beam length).
+   */
+  function worldToPlatformLocal(platform, pivot, wx, wy) {
+    const ox = platform.pivotOffset ? platform.pivotOffset.x : 0;
+    const oy = platform.pivotOffset ? platform.pivotOffset.y : 0;
+    const originX = pivot ? pivot.x : platform.x;
+    const originY = pivot ? pivot.y : platform.y;
+
+    const dx = wx - originX;
+    const dy = wy - originY;
+    const cos = Math.cos(-platform.angle);
+    const sin = Math.sin(-platform.angle);
+
+    // Coordinates relative to pivot in beam-aligned frame
+    const px = dx * cos - dy * sin;
+    const py = dx * sin + dy * cos;
+
+    // Shift into platform geometric-center local frame
+    return {
+      lx: px + ox,
+      ly: py + oy,
+    };
+  }
+
+  /**
+   * Transforms a platform-local point back to world coordinates.
+   */
+  function platformLocalToWorld(platform, pivot, lx, ly) {
+    const ox = platform.pivotOffset ? platform.pivotOffset.x : 0;
+    const oy = platform.pivotOffset ? platform.pivotOffset.y : 0;
+    const originX = pivot ? pivot.x : platform.x;
+    const originY = pivot ? pivot.y : platform.y;
+
+    const px = lx - ox;
+    const py = ly - oy;
+    const cos = Math.cos(platform.angle);
+    const sin = Math.sin(platform.angle);
+
+    return {
+      x: originX + (px * cos - py * sin),
+      y: originY + (px * sin + py * cos),
+    };
+  }
+
+  /**
+   * Builds a force preview payload when hovering/tapping over a rotatable platform.
+   */
+  function buildForcePreviewAt(wx, wy) {
+    let best = null;
+    let bestDist = Infinity;
+
+    for (const platform of state.world.platforms) {
+      if (platform.kind !== 'dynamic' || !platform.visible) continue;
+      const pivot = findPivotById(platform.pivotId);
+      if (pivot && pivot.locked) continue;
+
+      const { lx, ly } = worldToPlatformLocal(platform, pivot, wx, wy);
+      const halfW = platform.width / 2;
+      const halfH = platform.height / 2;
+
+      if (Math.abs(lx) > halfW || Math.abs(ly) > halfH + FORCE_HIT_PADDING) {
+        continue;
+      }
+
+      const dist = Math.abs(ly);
+      if (dist >= bestDist) continue;
+      bestDist = dist;
+
+      // Clamp contact point inside the beam ends for clean visual attachment
+      const clampedLx = clamp(lx, -halfW + 10, halfW - 10);
+      const contact = platformLocalToWorld(platform, pivot, clampedLx, 0);
+
+      // Push downward if pointer is above the beam centerline, upward if below
+      const localDirY = ly < 0 ? 1 : -1;
+      const forceMag = state.forceImpulseMagnitude;
+      const fx = -Math.sin(platform.angle) * (localDirY * forceMag);
+      const fy = Math.cos(platform.angle) * (localDirY * forceMag);
+
+      const originX = pivot ? pivot.x : platform.x;
+      const originY = pivot ? pivot.y : platform.y;
+      const torque = computeTorqueAtPoint(originX, originY, contact.x, contact.y, fx, fy);
+
+      best = {
+        platform,
+        pivot,
+        pointX: contact.x,
+        pointY: contact.y,
+        localX: clampedLx,
+        localDirY,
+        forceMag,
+        fx,
+        fy,
+        torque,
+        originX,
+        originY,
+      };
+    }
+
+    return best;
+  }
+
+  /**
+   * Applies the directional torque impulse described by a preview payload
+   * and deducts one charge from the player's force allowance.
+   */
+  function applyPlayerForce(preview) {
+    if (!preview || state.forcesRemaining <= 0) return false;
+
+    const { platform, pivot, torque, pointX, pointY } = preview;
+    if (!platform || platform.kind !== 'dynamic' || (pivot && pivot.locked)) return false;
+
+    applyTorqueImpulse(platform, torque, pivot);
+    state.forcesRemaining = Math.max(0, state.forcesRemaining - 1);
+
+    state.ripples.push({
+      x: pointX,
+      y: pointY,
+      age: 0,
+      duration: 0.45,
+      color: torque >= 0 ? '245, 158, 11' : '56, 189, 248',
+    });
+
+    return true;
+  }
+
   function updateHoverStates() {
     if (!input.isInside) {
       for (const fp of state.world.forcePoints) {
@@ -637,6 +777,7 @@
         fp.pressed = false;
       }
       for (const sw of state.world.switches) sw.hovered = false;
+      state.forcePreview = null;
       return;
     }
 
@@ -648,6 +789,8 @@
     for (const sw of state.world.switches) {
       sw.hovered = hitTestCircle(input.x, input.y, sw.x, sw.y, sw.radius);
     }
+
+    state.forcePreview = buildForcePreviewAt(input.x, input.y);
   }
 
   function updateRipples(dt) {
@@ -683,12 +826,21 @@
     // Process captured clicks/taps
     const clicks = input.consumeClicks();
     for (const click of clicks) {
-      state.ripples.push({
-        x: click.x,
-        y: click.y,
-        age: 0,
-        duration: 0.45,
-      });
+      const preview = buildForcePreviewAt(click.x, click.y);
+      if (preview && state.forcesRemaining > 0) {
+        if (state.gameState === GAME_STATE.MENU) {
+          setGameState(GAME_STATE.PLAYING);
+        }
+        applyPlayerForce(preview);
+      } else {
+        state.ripples.push({
+          x: click.x,
+          y: click.y,
+          age: 0,
+          duration: 0.45,
+          color: '56, 189, 248',
+        });
+      }
     }
 
     updateRipples(dt);
@@ -762,8 +914,9 @@
       const t = ripple.age / ripple.duration;
       const radius = 8 + t * 34;
       const alpha = (1 - t) * 0.65;
+      const rgb = ripple.color || '56, 189, 248';
       ctx.save();
-      ctx.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
+      ctx.strokeStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.arc(ripple.x, ripple.y, radius, 0, Math.PI * 2);
@@ -1250,12 +1403,152 @@
   /**
    * Renders the current frame in logical coordinates (600x800).
    */
+  function drawForcePreview() {
+    const preview = state.forcePreview;
+    if (!preview) return;
+
+    const { pointX, pointY, fx, fy, torque, originX, originY, forceMag } = preview;
+    const hasAllowance = state.forcesRemaining > 0;
+
+    if (!hasAllowance) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(pointX, pointY, 10, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
+      ctx.font = '600 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('0 FORCES', pointX, pointY - 14);
+      ctx.restore();
+      return;
+    }
+
+    const isCW = torque >= 0;
+    const accent = isCW ? '#f59e0b' : '#38bdf8';
+    const accentRgb = isCW ? '245, 158, 11' : '56, 189, 248';
+
+    // 1. Directional force vector arrow pushing into the contact point
+    const dirX = fx / (forceMag || 1);
+    const dirY = fy / (forceMag || 1);
+    const arrowLen = 52;
+    const startX = pointX - dirX * (arrowLen + 10);
+    const startY = pointY - dirY * (arrowLen + 10);
+    const endX = pointX - dirX * 10;
+    const endY = pointY - dirY * 10;
+
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.fillStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(startX, startY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+
+    // Arrowhead
+    const headLen = 10;
+    const angle = Math.atan2(dirY, dirX);
+    ctx.beginPath();
+    ctx.moveTo(endX, endY);
+    ctx.lineTo(endX - headLen * Math.cos(angle - Math.PI / 6), endY - headLen * Math.sin(angle - Math.PI / 6));
+    ctx.lineTo(endX - headLen * Math.cos(angle + Math.PI / 6), endY - headLen * Math.sin(angle + Math.PI / 6));
+    ctx.closePath();
+    ctx.fill();
+
+    // Contact anchor ring
+    ctx.fillStyle = `rgba(${accentRgb}, 0.25)`;
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(pointX, pointY, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 2. Curved torque preview arc around the pivot showing direction & magnitude
+    const absTorque = Math.abs(torque);
+    const armDist = Math.hypot(pointX - originX, pointY - originY);
+    if (armDist >= 8 && absTorque > 0.5) {
+      const arcRadius = clamp(armDist * 0.62, 26, 76);
+      const baseAngle = Math.atan2(pointY - originY, pointX - originX);
+      const sweep = clamp((absTorque / 1400) * (Math.PI * 0.68), 0.24, Math.PI * 0.72);
+      const signedSweep = isCW ? sweep : -sweep;
+      const tipAngle = baseAngle + signedSweep;
+
+      ctx.strokeStyle = `rgba(${accentRgb}, 0.85)`;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(originX, originY, arcRadius, baseAngle, tipAngle, !isCW);
+      ctx.stroke();
+
+      // Small arrowhead at the arc tip
+      const tx = originX + Math.cos(tipAngle) * arcRadius;
+      const ty = originY + Math.sin(tipAngle) * arcRadius;
+      const tangentAngle = tipAngle + (isCW ? Math.PI / 2 : -Math.PI / 2);
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(tx - 8 * Math.cos(tangentAngle - Math.PI / 5), ty - 8 * Math.sin(tangentAngle - Math.PI / 5));
+      ctx.lineTo(tx - 8 * Math.cos(tangentAngle + Math.PI / 5), ty - 8 * Math.sin(tangentAngle + Math.PI / 5));
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 3. Compact torque magnitude label
+    const labelX = startX - dirX * 14;
+    const labelY = startY - dirY * 14;
+    const torqueLabel = `τ ${isCW ? '+' : '-'}${Math.round(absTorque)}`;
+    ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = accent;
+    ctx.fillText(torqueLabel, labelX, labelY);
+
+    ctx.restore();
+  }
+
+  function drawForceAllowanceHUD() {
+    const rightX = LOGICAL_WIDTH - 18;
+    const topY = 16;
+
+    ctx.save();
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.fillStyle = state.forcesRemaining > 0 ? 'rgba(226, 232, 240, 0.85)' : 'rgba(248, 113, 113, 0.9)';
+    ctx.fillText(`FORCES: ${state.forcesRemaining}/${state.maxForces}`, rightX, topY);
+
+    // Charge pips underneath
+    const pipRadius = 4.5;
+    const pipGap = 14;
+    const total = state.maxForces;
+    for (let i = 0; i < total; i += 1) {
+      const px = rightX - (total - 1 - i) * pipGap - pipRadius;
+      const py = topY + 24;
+      const filled = i < state.forcesRemaining;
+      ctx.beginPath();
+      ctx.arc(px, py, pipRadius, 0, Math.PI * 2);
+      ctx.fillStyle = filled ? '#f59e0b' : 'rgba(148, 163, 184, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = filled ? '#fbbf24' : 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   function render() {
     ctx.fillStyle = '#111822';
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
     drawGrid();
     drawWorld();
+    drawForcePreview();
 
     // Compact title banner when on MENU so platforms remain unobstructed
     if (state.gameState === GAME_STATE.MENU) {
@@ -1271,11 +1564,12 @@
 
       ctx.fillStyle = '#94a3b8';
       ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText('Phase 4: Platform & Pivot Rendering', cx, 234);
+      ctx.fillText('Phase 5: Click a beam to apply torque', cx, 234);
     }
 
     drawPointerFeedback();
     drawDiagnostics();
+    drawForceAllowanceHUD();
   }
 
   // ---------------------------------------------------------------------------
