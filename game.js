@@ -811,6 +811,442 @@
     ctx.restore();
   }
 
+  // ---------------------------------------------------------------------------
+  // Rendering Helpers (Platforms, Pivots & Torque Leverage Markers)
+  // ---------------------------------------------------------------------------
+
+  function traceRoundedRect(x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(x, y, width, height, r);
+    } else {
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + width - r, y);
+      ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+      ctx.lineTo(x + width, y + height - r);
+      ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+      ctx.lineTo(x + r, y + height);
+      ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+    }
+  }
+
+  function drawStaticPlatformOverlay(halfW, halfH, height) {
+    // Diagonal architectural hatch clipped inside the static wall
+    ctx.save();
+    traceRoundedRect(-halfW, -halfH, halfW * 2, height, 4);
+    ctx.clip();
+
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+    ctx.lineWidth = 2;
+    const step = 14;
+    const span = halfW * 2 + height;
+    ctx.beginPath();
+    for (let sx = -halfW - height; sx < -halfW + span; sx += step) {
+      ctx.moveTo(sx, halfH);
+      ctx.lineTo(sx + height, -halfH);
+    }
+    ctx.stroke();
+
+    // Top subtle rim shadow
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.fillRect(-halfW, -halfH, halfW * 2, 3);
+    ctx.restore();
+
+    // Corner anchor bolts
+    const insetX = Math.min(10, halfW - 4);
+    const insetY = Math.min(6, halfH - 3);
+    if (insetX > 2 && insetY >= 0) {
+      const bolts = [
+        [-halfW + insetX, -halfH + insetY],
+        [halfW - insetX, -halfH + insetY],
+        [-halfW + insetX, halfH - insetY],
+        [halfW - insetX, halfH - insetY],
+      ];
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1;
+      for (const [bx, by] of bolts) {
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
+  function drawTorqueMarkers(platform, halfW, halfH) {
+    const pivotLocalX = platform.pivotOffset ? platform.pivotOffset.x : 0;
+    const step = 25; // Minor tick every 25px from the pivot
+    const majorEvery = 50;
+    const maxArm = Math.max(Math.abs(-halfW - pivotLocalX), Math.abs(halfW - pivotLocalX), 1);
+
+    ctx.save();
+
+    // Recessed center guide track
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.38)';
+    ctx.fillRect(-halfW + 10, -2, halfW * 2 - 20, 4);
+
+    // Draw graduated leverage ticks radiating left and right from the pivot X
+    for (const dir of [-1, 1]) {
+      for (let dist = step; ; dist += step) {
+        const lx = pivotLocalX + dir * dist;
+        if (lx < -halfW + 10 || lx > halfW - 10) break;
+
+        const leverageRatio = clamp(dist / maxArm, 0, 1);
+        const isMajor = dist % majorEvery === 0;
+        const tickHalfH = isMajor ? Math.min(halfH - 3, 7) : Math.min(halfH - 5, 4);
+
+        // Interpolate cool slate -> bright amber as distance (torque leverage) increases
+        const r = Math.round(148 + (245 - 148) * leverageRatio);
+        const g = Math.round(163 + (158 - 163) * leverageRatio);
+        const b = Math.round(184 + (11 - 184) * leverageRatio);
+        const alpha = 0.38 + leverageRatio * 0.55;
+
+        ctx.strokeStyle = `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = isMajor ? 2 : 1.25;
+        ctx.beginPath();
+        ctx.moveTo(lx, -tickHalfH);
+        ctx.lineTo(lx, tickHalfH);
+        ctx.stroke();
+
+        // Compact leverage multiplier label on major outer ticks when beam is tall enough
+        if (isMajor && dist >= 50 && halfH >= 9) {
+          const factor = dist / 50;
+          const label = `${Number.isInteger(factor) ? factor : factor.toFixed(1)}×`;
+          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${(0.5 + leverageRatio * 0.45).toFixed(3)})`;
+          ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText(label, lx, -halfH - 4);
+        }
+      }
+    }
+
+    // Center-of-mass marker when pivot is offset from geometric center
+    if (Math.abs(pivotLocalX) > 6) {
+      // Faint connector between pivot and geometric center (CoM)
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pivotLocalX, 0);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+      ctx.restore();
+
+      // Small CoM diamond at local origin (0, 0)
+      ctx.fillStyle = '#38bdf8';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -4.5);
+      ctx.lineTo(4.5, 0);
+      ctx.lineTo(0, 4.5);
+      ctx.lineTo(-4.5, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  function drawPivotSwingArc(platform, pivot) {
+    if (!platform || !pivot || platform.kind === 'static' || pivot.locked) return;
+    const ox = platform.pivotOffset ? platform.pivotOffset.x : 0;
+    const oy = platform.pivotOffset ? platform.pivotOffset.y : 0;
+    const armRadius = Math.max(
+      Math.abs(-platform.width / 2 - ox),
+      Math.abs(platform.width / 2 - ox)
+    );
+    const arcRadius = Math.min(Math.max(26, armRadius * 0.42), 58);
+    if (arcRadius <= 0 || oy !== 0) {
+      // Draw subtle ring even for vertical pivot offsets
+    }
+
+    ctx.save();
+    ctx.translate(pivot.x, pivot.y);
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.16)';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 4]);
+
+    // Right arm swing range
+    ctx.beginPath();
+    ctx.arc(0, 0, arcRadius, pivot.minAngle, pivot.maxAngle);
+    ctx.stroke();
+
+    // Left arm swing range
+    ctx.beginPath();
+    ctx.arc(0, 0, arcRadius, pivot.minAngle + Math.PI, pivot.maxAngle + Math.PI);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawPlatform(platform) {
+    if (!platform.visible) return;
+
+    const pivot = findPivotById(platform.pivotId);
+    const halfW = platform.width / 2;
+    const halfH = platform.height / 2;
+    const ox = platform.pivotOffset ? platform.pivotOffset.x : 0;
+    const oy = platform.pivotOffset ? platform.pivotOffset.y : 0;
+    const isStatic = platform.kind === 'static';
+    const isTarget = platform.kind === 'target';
+    const cornerRadius = isStatic ? 4 : 6;
+
+    // Grounded drop shadow for depth
+    ctx.save();
+    if (pivot) {
+      ctx.translate(pivot.x, pivot.y + (isStatic ? 3 : 5));
+      ctx.rotate(platform.angle);
+      ctx.translate(-ox, -oy);
+    } else {
+      ctx.translate(platform.x, platform.y + (isStatic ? 3 : 5));
+      ctx.rotate(platform.angle);
+    }
+    traceRoundedRect(-halfW, -halfH, platform.width, platform.height, cornerRadius);
+    ctx.fillStyle = isStatic ? 'rgba(0, 0, 0, 0.35)' : 'rgba(0, 0, 0, 0.42)';
+    ctx.fill();
+    ctx.restore();
+
+    // Platform body
+    ctx.save();
+    if (pivot) {
+      ctx.translate(pivot.x, pivot.y);
+      ctx.rotate(platform.angle);
+      ctx.translate(-ox, -oy);
+    } else {
+      ctx.translate(platform.x, platform.y);
+      ctx.rotate(platform.angle);
+    }
+
+    const grad = ctx.createLinearGradient(0, -halfH, 0, halfH);
+    if (isStatic) {
+      grad.addColorStop(0, '#293548');
+      grad.addColorStop(1, '#182230');
+    } else if (isTarget) {
+      grad.addColorStop(0, '#0f766e');
+      grad.addColorStop(1, '#0d4f4b');
+    } else {
+      grad.addColorStop(0, '#475c7a');
+      grad.addColorStop(0.5, '#33465f');
+      grad.addColorStop(1, '#223044');
+    }
+
+    traceRoundedRect(-halfW, -halfH, platform.width, platform.height, cornerRadius);
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    if (isStatic) {
+      drawStaticPlatformOverlay(halfW, halfH, platform.height);
+    } else {
+      // Subtle top bevel sheen to distinguish active/rotatable beams
+      ctx.save();
+      traceRoundedRect(-halfW, -halfH, platform.width, platform.height, cornerRadius);
+      ctx.clip();
+
+      ctx.fillStyle = isTarget ? 'rgba(52, 211, 153, 0.32)' : 'rgba(226, 232, 240, 0.22)';
+      ctx.fillRect(-halfW, -halfH, platform.width, 3);
+
+      // Amber end-cap bands highlight high-leverage tips on dynamic beams
+      if (!isTarget) {
+        const capW = Math.min(8, platform.width * 0.08);
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.72)';
+        ctx.fillRect(-halfW, -halfH, capW, platform.height);
+        ctx.fillRect(halfW - capW, -halfH, capW, platform.height);
+      }
+
+      // Soft lower inner shade
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+      ctx.fillRect(-halfW, halfH - 3, platform.width, 3);
+      ctx.restore();
+
+      if (!isTarget) {
+        drawTorqueMarkers(platform, halfW, halfH);
+      }
+    }
+
+    // Crisp outer border
+    traceRoundedRect(-halfW, -halfH, platform.width, platform.height, cornerRadius);
+    ctx.lineWidth = isStatic ? 1.5 : 1.75;
+    ctx.strokeStyle = isStatic
+      ? '#475569'
+      : isTarget
+        ? '#34d399'
+        : '#94a3b8';
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawPivot(pivot) {
+    const r = pivot.radius;
+    ctx.save();
+    ctx.translate(pivot.x, pivot.y);
+
+    // Subtle mounting shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+    ctx.beginPath();
+    ctx.arc(0, 2, r + 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer bearing flange
+    const ringGrad = ctx.createLinearGradient(-r, -r, r, r);
+    if (pivot.locked) {
+      ringGrad.addColorStop(0, '#f87171');
+      ringGrad.addColorStop(1, '#991b1b');
+    } else {
+      ringGrad.addColorStop(0, '#e2e8f0');
+      ringGrad.addColorStop(1, '#64748b');
+    }
+    ctx.fillStyle = ringGrad;
+    ctx.strokeStyle = pivot.strokeColor;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner recessed axle socket
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(4, r * 0.56), 0, Math.PI * 2);
+    ctx.fill();
+
+    if (pivot.locked) {
+      // Crisp lock X mark
+      const cr = Math.max(2.5, r * 0.34);
+      ctx.strokeStyle = '#fca5a5';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(-cr, -cr);
+      ctx.lineTo(cr, cr);
+      ctx.moveTo(cr, -cr);
+      ctx.lineTo(-cr, cr);
+      ctx.stroke();
+    } else {
+      // Center pin highlight dot
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(2.5, r * 0.28), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawWorld() {
+    // 1. Swing range guides behind dynamic platforms
+    for (const platform of state.world.platforms) {
+      const pivot = findPivotById(platform.pivotId);
+      if (pivot) drawPivotSwingArc(platform, pivot);
+    }
+
+    // 2. Static walls/platforms underneath active rotatable beams
+    for (const platform of state.world.platforms) {
+      if (platform.kind === 'static') drawPlatform(platform);
+    }
+
+    // 3. Active rotatable & target platforms
+    for (const platform of state.world.platforms) {
+      if (platform.kind !== 'static') drawPlatform(platform);
+    }
+
+    // 4. Pivots rendered on top so bearings visually pin beams in place
+    for (const pivot of state.world.pivots) {
+      drawPivot(pivot);
+    }
+  }
+
+  /**
+   * Populates a clean demonstration scene showcasing static walls, centered/offset pivots,
+   * and torque leverage markers.
+   */
+  function setupPreviewScene() {
+    resetWorld();
+
+    // 1. Centered rotatable seesaw beam
+    const centerPivot = createPivot({
+      id: 'preview_pivot_center',
+      x: 300,
+      y: 350,
+      radius: 10,
+      minAngle: -Math.PI / 4,
+      maxAngle: Math.PI / 4,
+    });
+    const centerBeam = createPlatform({
+      id: 'preview_beam_center',
+      x: 300,
+      y: 350,
+      width: 340,
+      height: 24,
+      angle: -0.1,
+      pivotId: centerPivot.id,
+      pivotOffset: { x: 0, y: 0 },
+      kind: 'dynamic',
+    });
+    centerPivot.platformId = centerBeam.id;
+
+    // 2. Offset-pivot rotatable beam (shows asymmetric leverage + CoM marker)
+    const offsetPivot = createPivot({
+      id: 'preview_pivot_offset',
+      x: 230,
+      y: 525,
+      radius: 10,
+      minAngle: -Math.PI / 3,
+      maxAngle: Math.PI / 3,
+    });
+    const offsetBeam = createPlatform({
+      id: 'preview_beam_offset',
+      width: 280,
+      height: 22,
+      angle: 0.14,
+      pivotId: offsetPivot.id,
+      pivotOffset: { x: -65, y: 0 },
+      kind: 'dynamic',
+    });
+    offsetPivot.platformId = offsetBeam.id;
+    syncPlatformPositionToPivot(offsetBeam, offsetPivot);
+
+    // 3. Target shelf (emerald rim)
+    const targetShelf = createPlatform({
+      id: 'preview_target',
+      x: 470,
+      y: 655,
+      width: 140,
+      height: 18,
+      kind: 'target',
+    });
+
+    // 4. Static hatched walls / foundation
+    const staticFloor = createPlatform({
+      id: 'preview_static_floor',
+      x: 300,
+      y: 745,
+      width: 520,
+      height: 36,
+      kind: 'static',
+    });
+
+    const staticWallLeft = createPlatform({
+      id: 'preview_static_wall_l',
+      x: 52,
+      y: 560,
+      width: 36,
+      height: 334,
+      kind: 'static',
+    });
+
+    state.world.pivots.push(centerPivot, offsetPivot);
+    state.world.platforms.push(centerBeam, offsetBeam, targetShelf, staticFloor, staticWallLeft);
+  }
+
   /**
    * Renders the current frame in logical coordinates (600x800).
    */
@@ -819,22 +1255,24 @@
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
     drawGrid();
+    drawWorld();
 
-    const cx = LOGICAL_WIDTH / 2;
-    const cy = LOGICAL_HEIGHT / 2;
+    // Compact title banner when on MENU so platforms remain unobstructed
+    if (state.gameState === GAME_STATE.MENU) {
+      const cx = LOGICAL_WIDTH / 2;
+      drawLoopIndicator(cx, 152, 26, state.elapsed * 1.4);
 
-    drawLoopIndicator(cx, cy - 36, 46, state.elapsed * 1.4);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
 
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 32px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('TORQUE TOWER', cx, 206);
 
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 40px system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.fillText('TORQUE TOWER', cx, cy + 56);
-
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '500 16px system-ui, -apple-system, "Segoe UI", sans-serif';
-    ctx.fillText(`Phase 3: Physics & Torque Math (${state.gameState})`, cx, cy + 94);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('Phase 4: Platform & Pivot Rendering', cx, 234);
+    }
 
     drawPointerFeedback();
     drawDiagnostics();
@@ -863,6 +1301,7 @@
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
     input.attach();
+    setupPreviewScene();
     requestAnimationFrame(gameLoop);
   }
 
@@ -876,6 +1315,7 @@
     input,
     setGameState,
     resetWorld,
+    setupPreviewScene,
     hitTestCircle,
     hitTestRect,
     createPlatform,
