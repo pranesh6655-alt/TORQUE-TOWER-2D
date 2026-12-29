@@ -260,6 +260,7 @@
     let omega = platform.angularVelocity + alpha * dt;
     omega = applyAngularDamping(omega, damping, dt);
     omega = clampAngularSpeed(omega, maxSpeed);
+    if (!Number.isFinite(omega)) omega = 0;
 
     if (Math.abs(omega) < PHYSICS.MIN_ANGULAR_SPEED && Math.abs(alpha) < PHYSICS.MIN_ANGULAR_SPEED) {
       omega = 0;
@@ -597,6 +598,7 @@
     forceCooldownTimer: 0,
     outOfForcesTimer: 0,        // Graceful settle timer before triggering GAME_OVER
     failSettleDelay: 2.0,
+    projectileLost: false,
     forcePreview: null,
 
     // Timing & render metrics
@@ -938,6 +940,7 @@
 
     const { platform, pivot, torque, pointX, pointY } = preview;
     if (!platform || platform.kind !== 'dynamic' || (pivot && pivot.locked)) return false;
+    if (!Number.isFinite(torque) || !Number.isFinite(pointX) || !Number.isFinite(pointY)) return false;
 
     applyTorqueImpulse(platform, torque, pivot);
     state.forcesRemaining = Math.max(0, state.forcesRemaining - 1);
@@ -1860,6 +1863,14 @@
    */
   function stepFailCheck(dt) {
     if (state.gameState !== GAME_STATE.PLAYING) return;
+
+    // Trigger lose state if a required projectile falls off screen
+    if (state.projectileLost) {
+      setGameState(GAME_STATE.GAME_OVER);
+      sound.lose();
+      return;
+    }
+
     if (state.forcesRemaining > 0) {
       state.outOfForcesTimer = 0;
       return;
@@ -2172,6 +2183,7 @@
       }
       if (proj.y - r > LOGICAL_HEIGHT + 80) {
         proj.active = false;
+        state.projectileLost = true;
       }
 
       // Record subtle motion trail
@@ -2530,6 +2542,7 @@
     state.levelTime = 0;
     state.forceCooldownTimer = 0;
     state.outOfForcesTimer = 0;
+    state.projectileLost = false;
     state.forcePreview = null;
 
     // 1. Single primary rotatable platform centered with generous breathing room
@@ -2598,6 +2611,7 @@
     state.levelTime = 0;
     state.forceCooldownTimer = 0;
     state.outOfForcesTimer = 0;
+    state.projectileLost = false;
     state.forcePreview = null;
 
     // 1. Upper rotatable beam (centered pivot)
