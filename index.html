@@ -8,6 +8,24 @@
 </head>
 <body>
   <main class="game-shell">
+    <header class="hud-bar" id="hudBar" aria-label="Game status">
+      <div class="hud-item">
+        <span class="hud-label">LEVEL</span>
+        <span class="hud-value" id="hudLevel">1</span>
+      </div>
+      <div class="hud-item">
+        <span class="hud-label">SCORE</span>
+        <span class="hud-value" id="hudScore">0</span>
+      </div>
+      <div class="hud-item">
+        <span class="hud-label">TIME</span>
+        <span class="hud-value" id="hudTimer">00:00</span>
+      </div>
+      <div class="hud-item hud-item-accent">
+        <span class="hud-label">FORCES</span>
+        <span class="hud-value" id="hudForces">8/8</span>
+      </div>
+    </header>
     <canvas id="gameCanvas" aria-label="Torque Tower game canvas">
       Your browser does not support the HTML5 Canvas element.
     </canvas>

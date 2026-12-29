@@ -6,6 +6,7 @@
   const LOGICAL_HEIGHT = 800;
   const MAX_DELTA = 0.05; // Clamp dt to 50ms to prevent huge jumps on tab switch
   const VIEWPORT_PADDING = 32; // Matches .game-shell horizontal/vertical padding (16px * 2)
+  const HUD_RESERVE_HEIGHT = 56; // Reserves space above canvas for .hud-bar
 
   // Global game states
   const GAME_STATE = Object.freeze({
@@ -636,7 +637,7 @@
 
   function resizeCanvas() {
     const availW = Math.max(1, window.innerWidth - VIEWPORT_PADDING);
-    const availH = Math.max(1, window.innerHeight - VIEWPORT_PADDING);
+    const availH = Math.max(1, window.innerHeight - VIEWPORT_PADDING - HUD_RESERVE_HEIGHT);
     const aspect = LOGICAL_WIDTH / LOGICAL_HEIGHT;
 
     let displayWidth = availW;
@@ -1615,6 +1616,7 @@
     }
 
     if (totalGoals > 0 && confirmedGoals === totalGoals) {
+      state.score += 100 + state.forcesRemaining * 50;
       setGameState(GAME_STATE.LEVEL_COMPLETE);
     }
   }
@@ -2685,9 +2687,70 @@
     const dt = Math.min(Math.max(rawDelta, 0), MAX_DELTA);
 
     update(dt);
+    syncHUD();
     render();
 
     requestAnimationFrame(gameLoop);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Reactive DOM HUD State Tracking (Phase 12)
+  // ---------------------------------------------------------------------------
+
+  const hudElements = {
+    level: document.getElementById('hudLevel'),
+    score: document.getElementById('hudScore'),
+    timer: document.getElementById('hudTimer'),
+    forces: document.getElementById('hudForces'),
+    forcesItem: document.querySelector('.hud-item-accent'),
+  };
+
+  const hudCache = {
+    level: null,
+    score: null,
+    timerSeconds: null,
+    forcesRemaining: null,
+    maxForces: null,
+  };
+
+  function formatTimer(totalSeconds) {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+
+  /**
+   * Updates DOM HUD elements only when their underlying values actually change.
+   */
+  function syncHUD() {
+    if (state.currentLevel !== hudCache.level) {
+      hudCache.level = state.currentLevel;
+      if (hudElements.level) hudElements.level.textContent = String(state.currentLevel);
+    }
+
+    if (state.score !== hudCache.score) {
+      hudCache.score = state.score;
+      if (hudElements.score) hudElements.score.textContent = String(state.score);
+    }
+
+    const wholeSeconds = state.gameState === GAME_STATE.PLAYING
+      ? Math.floor(state.stateElapsed)
+      : (hudCache.timerSeconds ?? 0);
+    if (wholeSeconds !== hudCache.timerSeconds) {
+      hudCache.timerSeconds = wholeSeconds;
+      if (hudElements.timer) hudElements.timer.textContent = formatTimer(wholeSeconds);
+    }
+
+    if (state.forcesRemaining !== hudCache.forcesRemaining || state.maxForces !== hudCache.maxForces) {
+      hudCache.forcesRemaining = state.forcesRemaining;
+      hudCache.maxForces = state.maxForces;
+      if (hudElements.forces) {
+        hudElements.forces.textContent = `${state.forcesRemaining}/${state.maxForces}`;
+      }
+      if (hudElements.forcesItem) {
+        hudElements.forcesItem.classList.toggle('is-empty', state.forcesRemaining <= 0);
+      }
+    }
   }
 
   function init() {
@@ -2695,6 +2758,7 @@
     window.addEventListener('resize', resizeCanvas);
     input.attach();
     loadLevel1();
+    syncHUD();
     requestAnimationFrame(gameLoop);
   }
 
