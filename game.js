@@ -600,6 +600,9 @@
     failSettleDelay: 2.0,
     projectileLost: false,
     forcePreview: null,
+    tutorialDismissed: false,
+    tutorialAlpha: 1,
+    showInfoOverlay: false,
 
     // Timing & render metrics
     lastTimestamp: 0,
@@ -946,6 +949,7 @@
     state.forcesRemaining = Math.max(0, state.forcesRemaining - 1);
     state.forceCooldownTimer = state.forceCooldown;
     state.outOfForcesTimer = 0;
+    state.tutorialDismissed = true;
 
     state.ripples.push({
       x: pointX,
@@ -1111,6 +1115,11 @@
     updateParticles(dt);
     if (state.shakeIntensity > 0) {
       state.shakeIntensity = Math.max(0, state.shakeIntensity - dt * 18);
+    }
+
+    // Smoothly fade out the Level 1 tutorial hand after the first impulse
+    if (state.tutorialDismissed && state.tutorialAlpha > 0) {
+      state.tutorialAlpha = Math.max(0, state.tutorialAlpha - dt * 2.5);
     }
 
     if (state.gameState === GAME_STATE.PLAYING) {
@@ -1562,6 +1571,69 @@
       ctx.fill();
     }
 
+    ctx.restore();
+  }
+
+  function drawTutorialHand() {
+    if (state.currentLevel !== 1 || state.tutorialAlpha <= 0.01) return;
+    if (state.gameState !== GAME_STATE.MENU && state.gameState !== GAME_STATE.PLAYING) return;
+
+    const beam = state.world.platforms.find((p) => p.id === 'l1_beam_main');
+    if (!beam) return;
+    const pivot = findPivotById(beam.pivotId);
+    const target = platformLocalToWorld(beam, pivot, beam.width * 0.41, -beam.height / 2 - 6);
+    const bob = Math.sin(state.elapsed * 4.5) * 6;
+    const pulse = 0.5 + 0.5 * Math.sin(state.elapsed * 4.5);
+
+    ctx.save();
+    ctx.globalAlpha = state.tutorialAlpha;
+
+    // Pulsing target ring on the high-torque outer edge
+    ctx.strokeStyle = '#f59e0b';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(target.x, target.y + 8, 12 + pulse * 10, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Animated pointer hand/cursor glyph hovering above the target
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '26px system-ui, sans-serif';
+    ctx.fillText('👇', target.x, target.y - 6 + bob);
+
+    ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('TAP HERE', target.x, target.y - 36 + bob);
+
+    ctx.restore();
+  }
+
+  function drawInfoOverlay() {
+    if (!state.showInfoOverlay) return;
+    const cx = LOGICAL_WIDTH / 2;
+    const cy = LOGICAL_HEIGHT / 2;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.75;
+    traceRoundedRect(cx - 175, cy - 68, 350, 136, 12);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#38bdf8';
+    ctx.font = '700 15px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText('LEVERAGE RULE (τ = r × F)', cx, cy - 36);
+
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '500 13px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText('Push farther from the pivot for stronger torque.', cx, cy - 4);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText('Click above a beam to push down, below to push up.', cx, cy + 24);
+    ctx.fillText('Press ? again to close.', cx, cy + 48);
     ctx.restore();
   }
 
@@ -2544,6 +2616,8 @@
     state.outOfForcesTimer = 0;
     state.projectileLost = false;
     state.forcePreview = null;
+    state.tutorialDismissed = false;
+    state.tutorialAlpha = 1;
 
     // 1. Single primary rotatable platform centered with generous breathing room
     const mainPivot = createPivot({
@@ -2613,6 +2687,8 @@
     state.outOfForcesTimer = 0;
     state.projectileLost = false;
     state.forcePreview = null;
+    state.tutorialDismissed = false;
+    state.tutorialAlpha = 1;
 
     // 1. Upper rotatable beam (centered pivot)
     const topPivot = createPivot({
@@ -2859,8 +2935,10 @@
     drawGrid();
     drawWorld();
     drawLevel1Guide();
+    drawTutorialHand();
     drawForcePreview();
     drawParticles();
+    drawInfoOverlay();
 
     // Compact title banner when on MENU so platforms remain unobstructed
     if (state.gameState === GAME_STATE.MENU) {
@@ -3090,6 +3168,14 @@
   const hudRestartBtn = document.getElementById('hudRestartBtn');
   if (hudRestartBtn) {
     hudRestartBtn.addEventListener('click', resetLevel);
+  }
+
+  const hudInfoBtn = document.getElementById('hudInfoBtn');
+  if (hudInfoBtn) {
+    hudInfoBtn.addEventListener('click', () => {
+      state.showInfoOverlay = !state.showInfoOverlay;
+      hudInfoBtn.classList.toggle('is-active', state.showInfoOverlay);
+    });
   }
 
   const hudMuteBtn = document.getElementById('hudMuteBtn');
