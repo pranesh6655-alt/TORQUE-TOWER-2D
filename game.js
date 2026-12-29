@@ -863,8 +863,18 @@
     // Process captured clicks/taps
     const clicks = input.consumeClicks();
     for (const click of clicks) {
-      if (state.gameState === GAME_STATE.LEVEL_COMPLETE || state.gameState === GAME_STATE.GAME_OVER) {
-        if (state.currentLevel === 2 && typeof loadLevel2 === 'function') {
+      if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
+        if (state.currentLevel === 1) {
+          loadLevel2();
+        } else {
+          loadLevel1();
+        }
+        setGameState(GAME_STATE.PLAYING);
+        continue;
+      }
+
+      if (state.gameState === GAME_STATE.GAME_OVER) {
+        if (state.currentLevel === 2) {
           loadLevel2();
         } else {
           loadLevel1();
@@ -2339,6 +2349,153 @@
   }
 
   /**
+   * Loads Level 2: combines multiple torque platforms, environmental switches
+   * (unlocking a locked pivot + revealing the goal), and a strict 5-force cap.
+   * Optimal high-leverage pushes solve it with 2+ forces to spare.
+   */
+  function loadLevel2() {
+    resetWorld();
+    state.currentLevel = 2;
+    state.maxForces = 5;
+    state.forcesRemaining = 5;
+    state.forceCooldownTimer = 0;
+    state.outOfForcesTimer = 0;
+    state.forcePreview = null;
+
+    // 1. Upper rotatable beam (centered pivot)
+    const topPivot = createPivot({
+      id: 'l2_pivot_top',
+      x: 250,
+      y: 280,
+      radius: 10,
+      minAngle: -Math.PI / 4,
+      maxAngle: Math.PI / 4,
+      damping: 2.0,
+    });
+    const topBeam = createPlatform({
+      id: 'l2_beam_top',
+      x: 250,
+      y: 280,
+      width: 300,
+      height: 22,
+      angle: -0.18,
+      pivotId: topPivot.id,
+      pivotOffset: { x: 0, y: 0 },
+      kind: 'dynamic',
+    });
+    topPivot.platformId = topBeam.id;
+
+    // 2. Lower offset-pivot beam (starts locked until Switch 1 is triggered)
+    const bottomPivot = createPivot({
+      id: 'l2_pivot_bottom',
+      x: 270,
+      y: 495,
+      radius: 11,
+      locked: true,
+      minAngle: -Math.PI / 3,
+      maxAngle: Math.PI / 3,
+      damping: 2.1,
+    });
+    const bottomBeam = createPlatform({
+      id: 'l2_beam_bottom',
+      width: 320,
+      height: 24,
+      angle: 0.24,
+      pivotId: bottomPivot.id,
+      pivotOffset: { x: -48, y: 0 },
+      kind: 'dynamic',
+      targetAngle: 0,
+      angleTolerance: (3 * Math.PI) / 180,
+      holdDuration: 0.8,
+    });
+    bottomPivot.platformId = bottomBeam.id;
+    syncPlatformPositionToPivot(bottomBeam, bottomPivot);
+
+    // 3. Target shelf & static floor
+    const targetShelf = createPlatform({
+      id: 'l2_target_shelf',
+      x: 475,
+      y: 660,
+      width: 140,
+      height: 18,
+      kind: 'target',
+    });
+    const floor = createPlatform({
+      id: 'l2_floor',
+      x: 300,
+      y: 748,
+      width: 540,
+      height: 36,
+      kind: 'static',
+    });
+
+    // 4. Hidden goal zone revealed by Switch 2
+    const goalZone = createGoalZone({
+      id: 'l2_goal',
+      x: 475,
+      y: 620,
+      radius: 32,
+      holdDuration: 0.8,
+      hidden: true,
+    });
+
+    // 5. Environmental switches with clear tether lines
+    const unlockSwitch = createSwitch({
+      id: 'l2_switch_unlock',
+      x: 455,
+      y: 255,
+      radius: 16,
+      targetId: bottomPivot.id,
+      targetType: 'pivot',
+      targetAction: 'unlockPivot',
+      mode: 'trigger',
+      triggersOnce: true,
+      label: 'UNLOCK',
+    });
+
+    const revealGoalSwitch = createSwitch({
+      id: 'l2_switch_goal',
+      x: 115,
+      y: 625,
+      radius: 16,
+      targetId: goalZone.id,
+      targetType: 'goal',
+      targetAction: 'revealGoal',
+      mode: 'trigger',
+      triggersOnce: true,
+      label: 'GOAL',
+    });
+
+    // 6. Projectile weights
+    const topBall = createProjectile({
+      id: 'l2_ball_top',
+      x: 175,
+      y: 205,
+      radius: 13,
+      mass: 1.0,
+      restitution: 0.24,
+      friction: 0.16,
+      shape: 'circle',
+    });
+    const lowBall = createProjectile({
+      id: 'l2_ball_low',
+      x: 475,
+      y: 590,
+      radius: 13,
+      mass: 1.1,
+      restitution: 0.2,
+      friction: 0.25,
+      shape: 'circle',
+    });
+
+    state.world.pivots.push(topPivot, bottomPivot);
+    state.world.platforms.push(topBeam, bottomBeam, targetShelf, floor);
+    state.world.goalZones.push(goalZone);
+    state.world.switches.push(unlockSwitch, revealGoalSwitch);
+    state.world.projectiles.push(topBall, lowBall);
+  }
+
+  /**
    * Short on-canvas visual guide showing how pushing farther from the pivot creates stronger torque.
    */
   function drawLevel1Guide() {
@@ -2475,7 +2632,13 @@
 
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText(`Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`, cx, cy + 20);
+      ctx.fillText(
+        state.currentLevel === 1
+          ? `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click for Level 2`
+          : `Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`,
+        cx,
+        cy + 20
+      );
       ctx.restore();
     }
 
@@ -2547,6 +2710,7 @@
     resetWorld,
     setupPreviewScene,
     loadLevel1,
+    loadLevel2,
     hitTestCircle,
     hitTestRect,
     createPlatform,
