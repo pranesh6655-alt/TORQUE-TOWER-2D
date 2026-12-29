@@ -846,7 +846,7 @@
     updateRipples(dt);
 
     if (state.gameState === GAME_STATE.PLAYING) {
-      stepPlatformPhysics(dt);
+      stepPhysics(dt);
     }
 
     input.endFrame();
@@ -1315,6 +1315,268 @@
     for (const pivot of state.world.pivots) {
       drawPivot(pivot);
     }
+
+    // 5. Projectiles / weights
+    drawProjectiles();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sprite Collision System (Phase 6: Circle/OBB + Sub-stepping)
+  // ---------------------------------------------------------------------------
+
+  const COLLISION_SUBSTEPS = 4;
+  const BOUNCE_SLEEP_THRESHOLD = 45;
+
+  function detectCircleOBBCollision(proj, platform, pivot) {
+    const { lx, ly } = worldToPlatformLocal(platform, pivot, proj.x, proj.y);
+    const halfW = platform.width / 2;
+    const halfH = platform.height / 2;
+    const radius = proj.shape === 'box'
+      ? Math.min(proj.width, proj.height) / 2
+      : proj.radius;
+
+    // Closest point on platform AABB in local space
+    const clampedX = clamp(lx, -halfW, halfW);
+    const clampedY = clamp(ly, -halfH, halfH);
+
+    let dx = lx - clampedX;
+    let dy = ly - clampedY;
+    const distSq = dx * dx + dy * dy;
+
+    if (distSq > radius * radius) {
+      return null;
+    }
+
+    let localNx = 0;
+    let localNy = -1;
+    let penetration = 0;
+    let contactLx = clampedX;
+    let contactLy = clampedY;
+
+    if (distSq > 1e-6) {
+      const dist = Math.sqrt(distSq);
+      localNx = dx / dist;
+      localNy = dy / dist;
+      penetration = radius - dist;
+    } else {
+      // Deep overlap: projectile center is inside the beam (e.g., fast spin)
+      const penX = halfW - Math.abs(lx);
+      const penY = halfH - Math.abs(ly);
+      if (penX < penY) {
+        localNx = lx < 0 ? -1 : 1;
+        localNy = 0;
+        contactLx = localNx * halfW;
+        penetration = penX + radius;
+      } else {
+        localNx = 0;
+        localNy = ly < 0 ? -1 : 1;
+        contactLy = localNy * halfH;
+        penetration = penY + radius;
+      }
+    }
+
+    // Rotate local normal back to world space
+    const cos = Math.cos(platform.angle);
+    const sin = Math.sin(platform.angle);
+    const nx = localNx * cos - localNy * sin;
+    const ny = localNx * sin + localNy * cos;
+    const contact = platformLocalToWorld(platform, pivot, contactLx, contactLy);
+
+    return {
+      nx,
+      ny,
+      penetration,
+      contactX: contact.x,
+      contactY: contact.y,
+    };
+  }
+
+  function resolveProjectilePlatformCollision(proj, platform, pivot, dt) {
+    const hit = detectCircleOBBCollision(proj, platform, pivot);
+    if (!hit) return false;
+
+    const { nx, ny, penetration, contactX, contactY } = hit;
+
+    // 1. Positional correction along surface normal (prevents sinking/tunneling)
+    proj.x += nx * penetration;
+    proj.y += ny * penetration;
+
+    // 2. Surface velocity of a rotating platform at the contact point
+    let surfVx = 0;
+    let surfVy = 0;
+    if (platform.kind === 'dynamic' && pivot && !pivot.locked) {
+      const rx = contactX - pivot.x;
+      const ry = contactY - pivot.y;
+      surfVx = -platform.angularVelocity * ry;
+      surfVy = platform.angularVelocity * rx;
+    }
+
+    const rvx = proj.vx - surfVx;
+    const rvy = proj.vy - surfVy;
+    const velAlongNormal = rvx * nx + rvy * ny;
+
+    if (velAlongNormal < 0) {
+      // Suppress micro-bounces so balls/blocks settle and slide smoothly
+      const rawRestitution = Math.min(proj.restitution, platform.restitution);
+      const e = Math.abs(velAlongNormal) < BOUNCE_SLEEP_THRESHOLD ? 0 : rawRestitution;
+
+      const jn = -(1 + e) * velAlongNormal;
+      proj.vx += jn * nx;
+      proj.vy += jn * ny;
+
+      // Tangential friction along the tilted surface
+      const tx = -ny;
+      const ty = nx;
+      const vt = rvx * tx + rvy * ty;
+      const mu = clamp((proj.friction + platform.friction) * 0.35, 0, 0.85);
+      const jt = clamp(-vt, -mu * Math.abs(jn), mu * Math.abs(jn));
+      proj.vx += jt * tx;
+      proj.vy += jt * ty;
+
+      // Transfer downward weight/impact onto dynamic beams as torque
+      if (platform.kind === 'dynamic' && pivot && !pivot.locked) {
+        const impulseForce = -jn * proj.mass;
+        applyTorqueImpulse(
+          platform,
+          computeTorqueAtPoint(pivot.x, pivot.y, contactX, contactY, impulseForce * nx, impulseForce * ny) * 0.008,
+          pivot
+        );
+      }
+    }
+
+    // Continuous gravity weight torque while resting on a dynamic beam
+    if (platform.kind === 'dynamic' && pivot && !pivot.locked && ny < -0.25) {
+      applyForceToPlatform(
+        platform,
+        pivot,
+        contactX,
+        contactY,
+        0,
+        proj.mass * PHYSICS.GRAVITY * 0.00018 * (dt > 0 ? 1 : 0)
+      );
+    }
+
+    if (ny < -0.5) {
+      proj.grounded = true;
+    }
+
+    return true;
+  }
+
+  function stepProjectiles(dt) {
+    for (const proj of state.world.projectiles) {
+      if (!proj.active) continue;
+
+      proj.grounded = false;
+
+      // Gravity + gentle air damping
+      proj.vy += PHYSICS.GRAVITY * (proj.gravityScale ?? 1) * dt;
+      const drag = Math.exp(-PHYSICS.DEFAULT_LINEAR_DAMPING * dt);
+      proj.vx *= drag;
+      proj.vy *= drag;
+
+      proj.x += proj.vx * dt;
+      proj.y += proj.vy * dt;
+
+      // Collide against every visible platform (OBB)
+      for (const platform of state.world.platforms) {
+        if (!platform.visible) continue;
+        const pivot = findPivotById(platform.pivotId);
+        resolveProjectilePlatformCollision(proj, platform, pivot, dt);
+      }
+
+      // Soft horizontal world boundaries so preview weights stay on screen
+      const r = proj.shape === 'box' ? proj.width / 2 : proj.radius;
+      if (proj.x - r < 0) {
+        proj.x = r;
+        proj.vx = Math.abs(proj.vx) * 0.4;
+      } else if (proj.x + r > LOGICAL_WIDTH) {
+        proj.x = LOGICAL_WIDTH - r;
+        proj.vx = -Math.abs(proj.vx) * 0.4;
+      }
+      if (proj.y - r > LOGICAL_HEIGHT + 80) {
+        proj.active = false;
+      }
+
+      // Record subtle motion trail
+      proj.trail.push({ x: proj.x, y: proj.y });
+      if (proj.trail.length > 10) {
+        proj.trail.shift();
+      }
+    }
+  }
+
+  function stepPhysics(dt) {
+    const subDt = dt / COLLISION_SUBSTEPS;
+    for (let i = 0; i < COLLISION_SUBSTEPS; i += 1) {
+      stepPlatformPhysics(subDt);
+      stepProjectiles(subDt);
+    }
+  }
+
+  function drawProjectiles() {
+    for (const proj of state.world.projectiles) {
+      if (!proj.active) continue;
+
+      // Subtle motion trail
+      if (proj.trail.length > 1) {
+        ctx.save();
+        for (let i = 1; i < proj.trail.length; i += 1) {
+          const prev = proj.trail[i - 1];
+          const curr = proj.trail[i];
+          const alpha = (i / proj.trail.length) * 0.25;
+          ctx.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
+          ctx.lineWidth = Math.max(2, (i / proj.trail.length) * (proj.radius * 0.9));
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.y);
+          ctx.lineTo(curr.x, curr.y);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.translate(proj.x, proj.y);
+
+      // Shadow
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      if (proj.shape === 'box') {
+        const hw = proj.width / 2;
+        const hh = proj.height / 2;
+        traceRoundedRect(-hw, -hh + 3, proj.width, proj.height, 4);
+        ctx.fill();
+
+        const grad = ctx.createLinearGradient(0, -hh, 0, hh);
+        grad.addColorStop(0, '#7dd3fc');
+        grad.addColorStop(1, '#0284c7');
+        traceRoundedRect(-hw, -hh, proj.width, proj.height, 4);
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.stroke();
+      } else {
+        const r = proj.radius;
+        ctx.beginPath();
+        ctx.arc(0, 3, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.35, r * 0.15, 0, 0, r);
+        grad.addColorStop(0, '#bae6fd');
+        grad.addColorStop(0.55, '#38bdf8');
+        grad.addColorStop(1, '#0369a1');
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.85)';
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
   }
 
   /**
@@ -1398,6 +1660,31 @@
 
     state.world.pivots.push(centerPivot, offsetPivot);
     state.world.platforms.push(centerBeam, offsetBeam, targetShelf, staticFloor, staticWallLeft);
+
+    // 5. Preview weights / projectiles to showcase OBB collision & sliding
+    const ball = createProjectile({
+      id: 'preview_ball',
+      x: 205,
+      y: 265,
+      radius: 14,
+      mass: 1.2,
+      restitution: 0.25,
+      friction: 0.15,
+      shape: 'circle',
+    });
+    const block = createProjectile({
+      id: 'preview_block',
+      x: 315,
+      y: 465,
+      width: 24,
+      height: 24,
+      radius: 12,
+      mass: 1.6,
+      restitution: 0.15,
+      friction: 0.35,
+      shape: 'box',
+    });
+    state.world.projectiles.push(ball, block);
   }
 
   /**
