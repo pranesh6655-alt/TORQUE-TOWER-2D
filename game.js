@@ -851,6 +851,12 @@
     // Process captured clicks/taps
     const clicks = input.consumeClicks();
     for (const click of clicks) {
+      if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
+        loadLevel1();
+        setGameState(GAME_STATE.PLAYING);
+        continue;
+      }
+
       const preview = buildForcePreviewAt(click.x, click.y);
       if (preview && state.forcesRemaining > 0) {
         if (state.gameState === GAME_STATE.MENU) {
@@ -2050,29 +2056,209 @@
     ctx.restore();
   }
 
+  /**
+   * Loads Level 1: a clear, single-screen starter stage with generous pivot spacing,
+   * one primary rotatable platform, minimal hazards, and a guided torque lesson.
+   */
+  function loadLevel1() {
+    resetWorld();
+    state.currentLevel = 1;
+    state.maxForces = 8;
+    state.forcesRemaining = 8;
+    state.forcePreview = null;
+
+    // 1. Single primary rotatable platform centered with generous breathing room
+    const mainPivot = createPivot({
+      id: 'l1_pivot_main',
+      x: 300,
+      y: 440,
+      radius: 12,
+      minAngle: -Math.PI / 3,
+      maxAngle: Math.PI / 3,
+      damping: 2.0,
+    });
+    const mainBeam = createPlatform({
+      id: 'l1_beam_main',
+      x: 300,
+      y: 440,
+      width: 380,
+      height: 26,
+      angle: 0.28, // Starts tilted ~16° clockwise so player pushes to level it
+      pivotId: mainPivot.id,
+      pivotOffset: { x: 0, y: 0 },
+      kind: 'dynamic',
+      targetAngle: 0, // Goal: level the beam horizontally (0°)
+      angleTolerance: (3 * Math.PI) / 180, // ±3° tolerance
+      holdDuration: 0.8,
+    });
+    mainPivot.platformId = mainBeam.id;
+
+    // 2. Minimal safety foundation (no hazards)
+    const floor = createPlatform({
+      id: 'l1_floor',
+      x: 300,
+      y: 748,
+      width: 540,
+      height: 36,
+      kind: 'static',
+    });
+
+    // 3. One gentle marker ball perched on the high side to illustrate balance & sliding
+    const guideBall = createProjectile({
+      id: 'l1_ball',
+      x: 195,
+      y: 350,
+      radius: 13,
+      mass: 0.9,
+      restitution: 0.22,
+      friction: 0.18,
+      shape: 'circle',
+    });
+
+    state.world.pivots.push(mainPivot);
+    state.world.platforms.push(mainBeam, floor);
+    state.world.projectiles.push(guideBall);
+  }
+
+  /**
+   * Short on-canvas visual guide showing how pushing farther from the pivot creates stronger torque.
+   */
+  function drawLevel1Guide() {
+    if (state.currentLevel !== 1) return;
+    if (state.gameState !== GAME_STATE.MENU && state.gameState !== GAME_STATE.PLAYING) return;
+
+    const pulse = 0.55 + 0.45 * Math.sin(state.elapsed * 3.8);
+    const guideY = 580;
+
+    ctx.save();
+    // Subtle translucent card behind the mini diagram
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1.25;
+    traceRoundedRect(76, guideY - 46, 448, 92, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Mini fulcrum + beam diagram
+    const cx = 300;
+    const beamY = guideY + 12;
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 170, beamY);
+    ctx.lineTo(cx + 170, beamY);
+    ctx.stroke();
+
+    // Pivot dot
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.arc(cx, beamY, 6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Left: close to pivot = weak torque (small slate arrow)
+    const nearX = cx - 44;
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.8)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.moveTo(nearX, beamY - 24);
+    ctx.lineTo(nearX, beamY - 7);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.8)';
+    ctx.beginPath();
+    ctx.moveTo(nearX, beamY - 5);
+    ctx.lineTo(nearX - 4.5, beamY - 12);
+    ctx.lineTo(nearX + 4.5, beamY - 12);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.font = '600 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.9)';
+    ctx.fillText('NEAR = LOW τ', nearX - 24, beamY - 28);
+
+    // Right: far from pivot = strong torque (large pulsing amber arrow)
+    const farX = cx + 146;
+    ctx.strokeStyle = `rgba(245, 158, 11, ${(0.72 + pulse * 0.28).toFixed(3)})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(farX, beamY - 38);
+    ctx.lineTo(farX, beamY - 8);
+    ctx.stroke();
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.moveTo(farX, beamY - 4);
+    ctx.lineTo(farX - 6.5, beamY - 14);
+    ctx.lineTo(farX + 6.5, beamY - 14);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('FAR = HIGH τ', farX - 6, beamY - 41);
+
+    // Concise caption along the bottom of the card
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.86)';
+    ctx.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText('Push the outer ends to level the beam inside the dashed target (±3°)', cx, guideY + 34);
+
+    ctx.restore();
+  }
+
   function render() {
     ctx.fillStyle = '#111822';
     ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
 
     drawGrid();
     drawWorld();
+    drawLevel1Guide();
     drawForcePreview();
 
     // Compact title banner when on MENU so platforms remain unobstructed
     if (state.gameState === GAME_STATE.MENU) {
       const cx = LOGICAL_WIDTH / 2;
-      drawLoopIndicator(cx, 152, 26, state.elapsed * 1.4);
+      drawLoopIndicator(cx, 134, 24, state.elapsed * 1.4);
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
 
       ctx.fillStyle = '#f8fafc';
-      ctx.font = '700 32px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText('TORQUE TOWER', cx, 206);
+      ctx.font = '700 34px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('TORQUE TOWER', cx, 186);
+
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = '600 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+      ctx.fillText('LEVEL 1 — FIND THE BALANCE', cx, 214);
 
       ctx.fillStyle = '#94a3b8';
+      ctx.font = '500 13px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('Click above or below the beam to push', cx, 238);
+    }
+
+    // Simple Level Complete confirmation overlay
+    if (state.gameState === GAME_STATE.LEVEL_COMPLETE) {
+      const cx = LOGICAL_WIDTH / 2;
+      const cy = 220;
+      ctx.save();
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2;
+      traceRoundedRect(cx - 170, cy - 52, 340, 104, 12);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#34d399';
+      ctx.font = '700 26px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('LEVEL 1 COMPLETE!', cx, cy - 14);
+
+      ctx.fillStyle = '#cbd5e1';
       ctx.font = '500 14px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.fillText('Phase 5: Click a beam to apply torque', cx, 234);
+      ctx.fillText(`Forces left: ${state.forcesRemaining}/${state.maxForces}  •  Click to replay`, cx, cy + 20);
+      ctx.restore();
     }
 
     drawPointerFeedback();
@@ -2103,7 +2289,7 @@
     resizeCanvas();
     window.addEventListener('resize', resizeCanvas);
     input.attach();
-    setupPreviewScene();
+    loadLevel1();
     requestAnimationFrame(gameLoop);
   }
 
@@ -2118,6 +2304,7 @@
     setGameState,
     resetWorld,
     setupPreviewScene,
+    loadLevel1,
     hitTestCircle,
     hitTestRect,
     createPlatform,
